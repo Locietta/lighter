@@ -1,11 +1,15 @@
 #include "panic.h"
 
 #include <atomic>
-#include <contracts>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#if __has_include(<stacktrace>)
 #include <stacktrace>
+#endif
+#if defined(__cpp_contracts)
+#include <contracts>
+#endif
 
 #include <lighter/types.hpp>
 #include <lighter/utils/config.h>
@@ -61,10 +65,12 @@ void print_stacktrace(usize skip) noexcept {
     }
 #endif
 #else
+    (void) skip;
     std::fputs("Stack trace unavailable in this standard library.\n", stderr);
 #endif
 }
 
+#if defined(__cpp_contracts)
 void report_contract_violation(const std::contracts::contract_violation &violation) noexcept {
     run_panic_hook();
     const auto location = violation.location();
@@ -80,6 +86,7 @@ void report_contract_violation(const std::contracts::contract_violation &violati
     print_stacktrace(3);
     std::fflush(stderr);
 }
+#endif
 
 } // namespace lighter::detail
 
@@ -104,6 +111,8 @@ PanicHook set_panic_hook(PanicHook hook) noexcept {
 
 } // namespace lighter
 
+#if defined(__cpp_contracts)
 void handle_contract_violation(const std::contracts::contract_violation &violation) noexcept {
     lighter::detail::report_contract_violation(violation);
 }
+#endif

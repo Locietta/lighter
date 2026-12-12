@@ -1,13 +1,21 @@
 #pragma once
 
+#if defined(LIGHTER_USE_LOIA)
+import loia.core;
+
+namespace lighter::mem {
+
+template <typename T>
+inline constexpr bool is_trivially_relocatable_v = loia::TriviallyRelocatable<T>;
+
+} // namespace lighter::mem
+#else
+
 #include <memory>
 #include <meta>
 #include <optional>
 #include <type_traits>
 #include <utility>
-
-#include <lighter/types.hpp>
-#include <lighter/utils/type_traits.h>
 
 /// Trivially-relocatable trait, P2786-flavoured, built on C++26 reflection
 /// until the language trait ships in our toolchain.
@@ -71,12 +79,8 @@ constexpr bool is_trivially_relocatable_v<std::shared_ptr<T>> = true;
 template <typename T>
 constexpr bool is_trivially_relocatable_v<std::weak_ptr<T>> = true;
 
-template <typename T>
-    requires(specializes(^^T, ^^std::pair))
-constexpr bool is_trivially_relocatable_v<T> = [] consteval {
-    auto arguments = std::meta::template_arguments_of(^^T);
-    return detail::reloc::via_trait(arguments[0]) && detail::reloc::via_trait(arguments[1]);
-}();
+template <typename T, typename U>
+constexpr bool is_trivially_relocatable_v<std::pair<T, U>> = is_trivially_relocatable_v<T> && is_trivially_relocatable_v<U>;
 
 namespace detail::reloc {
 
@@ -161,3 +165,5 @@ consteval bool entry(std::meta::info type) {
 } // namespace detail::reloc
 
 } // namespace lighter::mem
+
+#endif

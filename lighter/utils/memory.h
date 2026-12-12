@@ -1,7 +1,6 @@
 #pragma once
 
 #include <algorithm>
-#include <contracts>
 #include <concepts>
 #include <cstring>
 #include <functional>
@@ -16,6 +15,7 @@
 
 #include <lighter/types.hpp>
 #include <lighter/utils/config.h>
+#include <lighter/utils/panic.h>
 #include <lighter/utils/relocation.h>
 
 namespace lighter::mem {
@@ -76,7 +76,8 @@ constexpr inline bool is_memcpyable_pointer_v = [] {
         if constexpr (std::is_void_v<from> || std::is_void_v<to> || std::is_same_v<from, to>) {
             return true;
         } else if constexpr (is_complete_type_v<from> && is_complete_type_v<to>) {
-            return std::is_pointer_interconvertible_base_of_v<to, from>;
+            // A standard-layout object and its base subobjects share an address.
+            return std::is_standard_layout_v<from> && std::is_base_of_v<to, from>;
         } else {
             return false;
         }
@@ -378,7 +379,7 @@ constexpr usize range_length(Range &&range) {
     if constexpr (numeric_max<usize>() < numeric_max<ItDiffT>()) {
         if constexpr (std::ranges::random_access_range<Range>) {
             const auto len = last - first;
-            contract_assert(0 <= len);
+            LIGHTER_ASSERT(0 <= len);
             check_range_length_overflow(len);
             return static_cast<usize>(len);
         } else {

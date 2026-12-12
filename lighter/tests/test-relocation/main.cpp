@@ -202,6 +202,15 @@ void test_small_vector_unique_ptr_growth() {
     owners.clear();
 }
 
+void test_small_vector_move_from_self() {
+    SmallVector<std::unique_ptr<i32>, 2> owners;
+    owners.emplace_back(std::make_unique<i32>(1));
+    owners.emplace_back(std::make_unique<i32>(2));
+    owners.append(mem::move_range(owners.begin(), owners.end()));
+    require(owners.size() == 4 && !owners[0] && !owners[1], "self-append must move the original elements");
+    require(owners[2] && *owners[2] == 1 && owners[3] && *owners[3] == 2, "staged moves must preserve their payloads");
+}
+
 void test_small_vector_shrink_to_fit_inline() {
     SmallVector<std::unique_ptr<i32>, 8> owners;
     for (i32 i = 0; i < 32; ++i) {
@@ -235,6 +244,7 @@ void test_leak_free() {
 int main() {
     test_pointer_conversion_construct();
     test_small_vector_unique_ptr_growth();
+    test_small_vector_move_from_self();
     test_small_vector_shrink_to_fit_inline();
     test_leak_free();
     return 0;

@@ -23,6 +23,8 @@ end
 local contract_semantic = "enforce"
 if is_mode("release") then
     contract_semantic = "ignore"
+else
+    add_defines("LIGHTER_ENABLE_ASSERTIONS=1")
 end
 
 -- Enable reflection and contracts on gcc 16+

@@ -23,3 +23,19 @@ inline void check(bool condition, std::string_view message, std::source_location
 }
 
 } // namespace lighter
+
+// Check programmer obligations without evaluating their predicates in optimized builds.
+// The xmake development profile sets NDEBUG too, so it opts in explicitly.
+#ifndef LIGHTER_ENABLE_ASSERTIONS
+#ifdef NDEBUG
+#define LIGHTER_ENABLE_ASSERTIONS 0
+#else
+#define LIGHTER_ENABLE_ASSERTIONS 1
+#endif
+#endif
+
+#if LIGHTER_ENABLE_ASSERTIONS
+#define LIGHTER_ASSERT(...) (static_cast<bool>(__VA_ARGS__) ? static_cast<void>(0) : ::lighter::panic(#__VA_ARGS__))
+#else
+#define LIGHTER_ASSERT(...) static_cast<void>(0)
+#endif
