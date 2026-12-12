@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <lighter/types.hpp>
+#include <lighter/utils/panic.h>
 #include <lighter/async/io/awaiter.h>
 #include <lighter/async/io/loop.h>
 #include <lighter/async/vocab/error.h>
@@ -83,7 +84,7 @@ struct BasicTickAwait : uv::AwaitOp<BasicTickAwait<SelfT, HandleT>> {
 
     static void on_fire(HandleT *handle) {
         auto *watcher = static_cast<SelfT *>(handle->data);
-        contract_assert(watcher != nullptr);
+        LIGHTER_ASSERT(watcher != nullptr);
 
         if (watcher->waiter) {
             auto w = watcher->waiter;
@@ -153,6 +154,7 @@ Timer Timer::create(EventLoop &loop) {
 }
 
 void Timer::start(std::chrono::milliseconds timeout, std::chrono::milliseconds repeat) {
+    LIGHTER_ASSERT(timeout.count() >= 0 && repeat.count() >= 0);
     if (!self) {
         return;
     }
@@ -247,7 +249,7 @@ LIGHTER_DEFINE_TICK_WATCHER_METHODS(Check, uv_check_t, check_await, uv::check_in
 
 #undef LIGHTER_DEFINE_TICK_WATCHER_METHODS
 
-Task<> sleep(std::chrono::milliseconds timeout, EventLoop &loop) {
+static Task<> sleep_impl(std::chrono::milliseconds timeout, EventLoop &loop) {
     auto t = Timer::create(loop);
     t.start(timeout, std::chrono::milliseconds{0});
 
@@ -255,8 +257,13 @@ Task<> sleep(std::chrono::milliseconds timeout, EventLoop &loop) {
     // report - no handle, or a second concurrent waiter - are both unreachable
     // here. Keeping sleep() as Task<> spares every caller an error channel it
     // could never observe.
-    auto result = co_await t.wait();
-    contract_assert(!result.has_error());
+    [[maybe_unused]] auto result = co_await t.wait();
+    LIGHTER_ASSERT(!result.has_error());
+}
+
+Task<> sleep(std::chrono::milliseconds timeout, EventLoop &loop) {
+    LIGHTER_ASSERT(timeout.count() >= 0);
+    return sleep_impl(timeout, loop);
 }
 
 } // namespace lighter

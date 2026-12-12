@@ -1,10 +1,10 @@
 #include "stream.h"
 
-#include <contracts>
 #include <type_traits>
 #include <utility>
 
 #include <lighter/types.hpp>
+#include <lighter/utils/panic.h>
 #include <lighter/async/io/awaiter.h>
 #include <lighter/async/io/loop.h>
 
@@ -98,9 +98,9 @@ template <typename Stream>
 void on_connection(uv_stream_t *server, i32 status) {
     using self_t = typename Acceptor<Stream>::Self;
 
-    contract_assert(server != nullptr);
+    LIGHTER_ASSERT(server != nullptr);
     auto *listener = static_cast<self_t *>(server->data);
-    contract_assert(listener != nullptr);
+    LIGHTER_ASSERT(listener != nullptr);
 
     if (auto err = uv::status_to_error(status)) {
         listener->deliver(err);
@@ -193,7 +193,7 @@ struct ConnectAwait : uv::AwaitOp<ConnectAwait<Stream>> {
 
     static void on_connect(uv_connect_t *req, i32 status) {
         auto *aw = static_cast<ConnectAwait *>(req->data);
-        contract_assert(aw != nullptr);
+        LIGHTER_ASSERT(aw != nullptr);
 
         aw->mark_cancelled_if(status);
 

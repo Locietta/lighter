@@ -1,9 +1,7 @@
 #include "request.h"
 
-#include <contracts>
-#include <functional>
-
 #include <lighter/types.hpp>
+#include <lighter/utils/panic.h>
 #include <lighter/async/io/awaiter.h>
 #include <lighter/async/io/loop.h>
 #include <lighter/async/runtime/task.h>
@@ -19,16 +17,15 @@ struct WorkOp : uv::AwaitOp<WorkOp> {
     // libuv request object; req.data points back to this Awaiter.
     uv_work_t req{};
     // User-supplied callback executed on libuv's worker thread.
-    std::move_only_function<void()> fn;
+    UniqueFn<void()> fn;
     // Invoked on the loop thread when the awaiting Task is cancelled, so an
     // already-running fn can observe Cancellation and return early. Always
     // set; the hook-less overload passes a no-op.
-    std::move_only_function<void()> cancel_hook;
+    UniqueFn<void()> cancel_hook;
     // Completion status consumed by await_resume().
     Error result;
 
-    WorkOp(std::move_only_function<void()> fn, std::move_only_function<void()> cancel_hook)
-        : fn(std::move(fn)), cancel_hook(std::move(cancel_hook)) {}
+    WorkOp(UniqueFn<void()> fn, UniqueFn<void()> cancel_hook) : fn(std::move(fn)), cancel_hook(std::move(cancel_hook)) {}
 
     static void on_cancel(IoOp *op) {
         auto *self = static_cast<WorkOp *>(op);
@@ -53,18 +50,18 @@ struct WorkOp : uv::AwaitOp<WorkOp> {
 
 } // namespace
 
-Task<void, Error> queue(std::move_only_function<void()> fn, std::move_only_function<void()> on_cancel, EventLoop &loop) {
+Task<void, Error> queue(UniqueFn<void()> fn, UniqueFn<void()> on_cancel, EventLoop &loop) {
     WorkOp op(std::move(fn), std::move(on_cancel));
 
     auto work_cb = [](uv_work_t *req) {
         auto *holder = static_cast<WorkOp *>(req->data);
-        contract_assert(holder != nullptr);
+        LIGHTER_ASSERT(holder != nullptr);
         holder->fn();
     };
 
     auto after_cb = [](uv_work_t *req, i32 status) {
         auto *holder = static_cast<WorkOp *>(req->data);
-        contract_assert(holder != nullptr);
+        LIGHTER_ASSERT(holder != nullptr);
 
         holder->mark_cancelled_if(status);
         holder->result = uv::status_to_error(status);
@@ -83,8 +80,8 @@ Task<void, Error> queue(std::move_only_function<void()> fn, std::move_only_funct
     }
 }
 
-Task<void, Error> queue(std::move_only_function<void()> fn, EventLoop &loop) {
-    return queue(std::move(fn), std::move_only_function<void()>([] {}), loop);
+Task<void, Error> queue(UniqueFn<void()> fn, EventLoop &loop) {
+    return queue(std::move(fn), UniqueFn<void()>([] {}), loop);
 }
 
 } // namespace lighter

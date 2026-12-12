@@ -1,21 +1,17 @@
 #pragma once
 
-#include <contracts>
-#include <cstdlib>
 #include <optional>
 #include <ranges>
-#include <stdexcept>
 #include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
 
 #include <lighter/types.hpp>
-#include <lighter/utils/memory.h>
-#include <lighter/utils/small_vector.h>
+#include <lighter/utils/panic.h>
+#include <lighter/utils/vector.h>
 #include <lighter/async/runtime/node.h>
 #include <lighter/async/runtime/traits.h>
-#include <lighter/utils/panic.h>
 #include <lighter/async/vocab/outcome.h>
 
 namespace lighter {
@@ -74,7 +70,7 @@ public:
                     using task_t = std::remove_reference_t<decltype(task)>;
                     if constexpr (!std::is_void_v<detail::task_error_type_t<task_t>>) {
                         auto result = detail::take_result(task);
-                        contract_assert(result.has_error());
+                        LIGHTER_ASSERT(result.has_error());
                         return error_type(std::move(result).error());
                     } else {
                         lighter::panic("Error child must expose an Error channel");
@@ -86,14 +82,14 @@ public:
 
         if constexpr (!std::is_void_v<cancel_type>) {
             if (this->state == AsyncNode::CANCELLED) {
-                contract_assert(first_cancel_child != AggregateOp::k_npos);
+                LIGHTER_ASSERT(first_cancel_child != AggregateOp::k_npos);
                 auto cancel = detail::tuple_visit_at_return<cancel_type>(first_cancel_child, tasks, [&](auto, auto &task) -> cancel_type {
                     using task_t = std::remove_reference_t<decltype(task)>;
                     if constexpr (std::is_void_v<detail::task_cancel_type_t<task_t>>) {
                         return cancel_type(Cancellation{});
                     } else {
                         auto result = detail::take_result(task);
-                        contract_assert(result.is_cancelled());
+                        LIGHTER_ASSERT(result.is_cancelled());
                         return cancel_type(std::move(result).cancellation());
                     }
                 });
@@ -101,12 +97,7 @@ public:
             }
         }
 
-        auto success = collect_success();
-        if constexpr (std::same_as<result_type, success_type>) {
-            return std::move(success);
-        } else {
-            return result_type(std::move(success));
-        }
+        return result_type(collect_success());
     }
 
 private:
@@ -116,7 +107,7 @@ private:
                 return success_type(detail::take_success_result<capture_cancel>(std::get<I>(tasks))...);
             }(std::index_sequence_for<Tasks...>{});
         } else {
-            contract_assert(winner != AggregateOp::k_npos);
+            LIGHTER_ASSERT(winner != AggregateOp::k_npos);
             return detail::tuple_visit_at_return<success_type>(winner, tasks, [&](auto I, auto &task) -> success_type {
                 return success_type(std::in_place_index<I.value>, detail::take_success_result<capture_cancel>(task));
             });
@@ -187,26 +178,21 @@ public:
         if constexpr (!std::is_void_v<error_type>) {
             if (first_error_child != AggregateOp::k_npos) {
                 auto result = detail::take_result(tasks[first_error_child]);
-                contract_assert(result.has_error());
+                LIGHTER_ASSERT(result.has_error());
                 return result_type(outcome_error(error_type(std::move(result).error())));
             }
         }
 
         if constexpr (!std::is_void_v<cancel_type>) {
             if (this->state == AsyncNode::CANCELLED) {
-                contract_assert(first_cancel_child != AggregateOp::k_npos);
+                LIGHTER_ASSERT(first_cancel_child != AggregateOp::k_npos);
                 auto result = detail::take_result(tasks[first_cancel_child]);
-                contract_assert(result.is_cancelled());
+                LIGHTER_ASSERT(result.is_cancelled());
                 return result_type(outcome_cancel(std::move(result).cancellation()));
             }
         }
 
-        auto success = collect_success();
-        if constexpr (std::same_as<result_type, success_type>) {
-            return std::move(success);
-        } else {
-            return result_type(std::move(success));
-        }
+        return result_type(collect_success());
     }
 
 private:
@@ -219,7 +205,7 @@ private:
             }
             return results;
         } else {
-            contract_assert(winner != AggregateOp::k_npos);
+            LIGHTER_ASSERT(winner != AggregateOp::k_npos);
             return success_type{winner, detail::take_success_result<capture_cancel>(tasks[winner])};
         }
     }

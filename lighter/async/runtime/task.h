@@ -1,7 +1,6 @@
 #pragma once
 
 #include <concepts>
-#include <contracts>
 #include <coroutine>
 #include <cstdlib>
 #include <exception>
@@ -13,7 +12,6 @@
 
 #include <lighter/utils/config.h>
 #include <lighter/utils/panic.h>
-#include <lighter/utils/type_traits.h>
 #include <lighter/async/io/loop.h>
 #include <lighter/async/runtime/node.h>
 #include <lighter/async/vocab/awaitable.h>
@@ -85,11 +83,7 @@ struct PromiseException {
 protected:
     std::exception_ptr exception{nullptr};
 #else
-    bool has_exception() const noexcept { return false; }
-
-    std::exception_ptr get_exception() const noexcept { return nullptr; }
-
-    void unhandled_exception() { std::abort(); }
+    [[noreturn]] void unhandled_exception() noexcept { std::abort(); }
 
     void rethrow_if_exception() {}
 #endif
@@ -107,15 +101,19 @@ struct TransitionAwait {
             if (promise.state == AsyncNode::FAILED) {
                 return promise.finalize();
             }
-            contract_assert(promise.state == AsyncNode::RUNNING || promise.state == AsyncNode::CANCELLED);
+            LIGHTER_ASSERT(promise.state == AsyncNode::RUNNING || promise.state == AsyncNode::CANCELLED);
             // Real errors outrank Cancellation (trio semantics): a Task that
             // fails or throws after being cancelled still reports the Error.
             // Only a normal completion of a cancelled Task finalizes as
             // CANCELLED.
+#if LIGHTER_ENABLE_EXCEPTIONS
             if (promise.has_exception()) {
                 promise.state = AsyncNode::FAILED;
                 promise.propagated_exception = promise.get_exception();
-            } else if (promise.has_error_result()) {
+                return promise.finalize();
+            }
+#endif
+            if (promise.has_error_result()) {
                 promise.state = AsyncNode::FAILED;
             } else if (promise.state != AsyncNode::CANCELLED) {
                 promise.state = state;
@@ -225,13 +223,15 @@ std::coroutine_handle<> propagate_fail(AsyncNode &child_node, AsyncNode &parent_
 
     child_task->clear_error_hook();
 
+#if LIGHTER_ENABLE_EXCEPTIONS
     // Exception: let parent resume normally; await_resume will rethrow.
     if (child->propagated_exception) {
         return parent_task->handle();
     }
+#endif
 
     // Error: move into parent and short-circuit to FINISHED.
-    contract_assert(child->value.has_value() && child->value->has_error());
+    LIGHTER_ASSERT(child->value.has_value() && child->value->has_error());
     parent->value.emplace(outcome_error(ParentError(std::move(*child->value).error())));
     parent_task->state = AsyncNode::FAILED;
     return parent_task->finalize();
@@ -380,7 +380,7 @@ struct Task {
                     std::abort();
                 }
                 if constexpr (!std::is_void_v<T>) {
-                    contract_assert(promise.value.has_value());
+                    LIGHTER_ASSERT(promise.value.has_value());
                     return std::move(**promise.value);
                 }
             } else {
@@ -395,11 +395,11 @@ struct Task {
                 }
 
                 if constexpr (std::is_void_v<E>) {
-                    contract_assert(promise.state == AsyncNode::FINISHED);
+                    LIGHTER_ASSERT(promise.state == AsyncNode::FINISHED);
                 } else {
-                    contract_assert(promise.state == AsyncNode::FINISHED || promise.state == AsyncNode::FAILED);
+                    LIGHTER_ASSERT(promise.state == AsyncNode::FINISHED || promise.state == AsyncNode::FAILED);
                 }
-                contract_assert(promise.value.has_value());
+                LIGHTER_ASSERT(promise.value.has_value());
 
                 if constexpr (!std::is_void_v<E>) {
                     if (promise.value->has_error()) {
@@ -460,26 +460,27 @@ struct Task {
         }
     }
 
-    [[nodiscard]] result_type result()
-        pre(h != nullptr && h.promise().is_terminal() && (!h.promise().is_cancelled() || !std::is_void_v<C>) ) {
+    [[nodiscard]] result_type result() {
+        LIGHTER_ASSERT(h != nullptr && h.promise().is_terminal() && (!h.promise().is_cancelled() || !std::is_void_v<C>) );
         auto &&promise = h.promise();
         promise.rethrow_if_exception();
         if constexpr (std::is_void_v<E> && std::is_void_v<C>) {
             if constexpr (!std::is_void_v<T>) {
-                contract_assert(promise.value.has_value());
+                LIGHTER_ASSERT(promise.value.has_value());
                 return std::move(**promise.value);
             } else {
                 return std::nullopt;
             }
         } else if constexpr (std::is_void_v<C>) {
-            contract_assert(promise.value.has_value());
+            LIGHTER_ASSERT(promise.value.has_value());
             return std::move(*promise.value);
         } else {
             return take_outcome(promise);
         }
     }
 
-    [[nodiscard]] value_result_type value() pre(h != nullptr && h.promise().is_terminal()) {
+    [[nodiscard]] value_result_type value() {
+        LIGHTER_ASSERT(h != nullptr && h.promise().is_terminal());
         auto &&promise = h.promise();
         promise.rethrow_if_exception();
         if constexpr (std::is_void_v<E>) {
@@ -498,10 +499,14 @@ struct Task {
 
     void release() { this->h = nullptr; }
 
-    AsyncNode *operator->() pre(h != nullptr) { return &h.promise(); }
+    AsyncNode *operator->() {
+        LIGHTER_ASSERT(h != nullptr);
+        return &h.promise();
+    }
 
     /// Adds Cancellation interception. Idempotent if already intercepting.
-    Task<T, E, Cancellation> catch_cancel() && pre(h != nullptr) {
+    Task<T, E, Cancellation> catch_cancel() && {
+        LIGHTER_ASSERT(h != nullptr);
         if constexpr (std::same_as<C, Cancellation>) {
             return std::move(*this);
         } else {
@@ -523,11 +528,11 @@ private:
         }
 
         if constexpr (std::is_void_v<E>) {
-            contract_assert(promise.state == AsyncNode::FINISHED);
+            LIGHTER_ASSERT(promise.state == AsyncNode::FINISHED);
         } else {
-            contract_assert(promise.state == AsyncNode::FINISHED || promise.state == AsyncNode::FAILED);
+            LIGHTER_ASSERT(promise.state == AsyncNode::FINISHED || promise.state == AsyncNode::FAILED);
         }
-        contract_assert(promise.value.has_value());
+        LIGHTER_ASSERT(promise.value.has_value());
 
         if constexpr (!std::is_void_v<E>) {
             if (promise.value->has_error()) {

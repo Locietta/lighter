@@ -1,9 +1,9 @@
 #pragma once
 
-#include <contracts>
 #include <source_location>
 
 #include <lighter/types.hpp>
+#include <lighter/utils/panic.h>
 #include <lighter/async/runtime/node.h>
 #include <lighter/async/runtime/task.h>
 
@@ -28,10 +28,10 @@ struct SyncPrimitive {
     std::source_location location;
 
     /// Appends a waiter to the end of the wait queue.
-    void insert(WaitNode *link) pre(link != nullptr && link->resource == nullptr && link->prev == nullptr && link->next == nullptr);
+    void insert(WaitNode *link);
 
     /// Removes a waiter from the wait queue.
-    void remove(WaitNode *link) pre(link != nullptr && link->resource == this);
+    void remove(WaitNode *link);
 
     const WaitNode *get_head() const noexcept { return head; }
 
@@ -46,9 +46,9 @@ protected:
         return link;
     }
 
-    bool resume_waiter(WaitNode &link) noexcept pre(link.parent != nullptr && EventLoop::has_current());
+    bool resume_waiter(WaitNode &link) noexcept;
 
-    bool cancel_waiter(WaitNode &link) noexcept pre(link.parent != nullptr && EventLoop::has_current());
+    bool cancel_waiter(WaitNode &link) noexcept;
 
     /// Pops and processes every queued waiter.
     ///
@@ -116,7 +116,8 @@ struct Mutex : SyncPrimitive {
         return true;
     }
 
-    void unlock() noexcept pre(locked) {
+    void unlock() noexcept {
+        LIGHTER_ASSERT(locked);
         while (auto *waiter = pop_waiter()) {
             if (resume_waiter(*waiter)) {
                 return;
@@ -130,8 +131,9 @@ private:
 };
 
 struct Semaphore : SyncPrimitive {
-    explicit Semaphore(isize initial = 0, std::source_location location = std::source_location::current()) pre(initial >= 0)
+    explicit Semaphore(isize initial = 0, std::source_location location = std::source_location::current())
         : SyncPrimitive(SyncPrimitive::Kind::SEMAPHORE) {
+        LIGHTER_ASSERT(initial >= 0);
         this->location = location;
         count = initial;
     }
@@ -181,7 +183,8 @@ struct Semaphore : SyncPrimitive {
         return true;
     }
 
-    void release(isize n = 1) pre(n >= 0) {
+    void release(isize n = 1) {
+        LIGHTER_ASSERT(n >= 0);
         for (isize i = 0; i < n; ++i) {
             bool transferred = false;
             if (has_waiters()) {

@@ -1,16 +1,14 @@
 #pragma once
 
-#include <contracts>
+#include <exception>
 #include <source_location>
 #include <type_traits>
 #include <vector>
 
-#if LIGHTER_ENABLE_EXCEPTIONS
-#include <exception>
-#endif
-
 #include <lighter/types.hpp>
 #include <lighter/utils/config.h>
+#include <lighter/utils/panic.h>
+#include <lighter/utils/type_match.h>
 #include <lighter/async/runtime/node.h>
 #include <lighter/async/runtime/traits.h>
 #include <lighter/async/vocab/outcome.h>
@@ -35,9 +33,9 @@ struct TaskGroup : AggregateOp {
             if (!child) {
                 continue;
             }
-            contract_assert(child->kind == AsyncNode::NodeKind::TASK);
-            contract_assert(child->state == AsyncNode::FINISHED || child->state == AsyncNode::CANCELLED ||
-                            child->state == AsyncNode::FAILED);
+            LIGHTER_ASSERT(child->kind == AsyncNode::NodeKind::TASK);
+            LIGHTER_ASSERT(child->state == AsyncNode::FINISHED || child->state == AsyncNode::CANCELLED ||
+                           child->state == AsyncNode::FAILED);
             static_cast<TaskFrame *>(child)->handle().destroy();
         }
     }
@@ -95,7 +93,7 @@ private:
         TaskGroup &group;
 
         bool await_ready() noexcept {
-            contract_assert(!group.joined);
+            LIGHTER_ASSERT(!group.joined);
             if (group.pending == 0) {
                 group.settled = true;
                 group.state = FINISHED;
@@ -107,11 +105,11 @@ private:
         template <typename Promise>
         std::coroutine_handle<> await_suspend(std::coroutine_handle<Promise> h,
                                               std::source_location location = std::source_location::current()) noexcept {
-            contract_assert(!group.settled);
-            contract_assert(group.pending > 0);
+            LIGHTER_ASSERT(!group.settled);
+            LIGHTER_ASSERT(group.pending > 0);
             group.location = location;
             auto *parent_node = static_cast<AsyncNode *>(&h.promise());
-            contract_assert(parent_node->is_task_frame());
+            LIGHTER_ASSERT(parent_node->is_task_frame());
             static_cast<TaskFrame *>(parent_node)->set_child(&group);
             group.parent = parent_node;
             group.state = RUNNING;
@@ -153,7 +151,7 @@ private:
     };
 
     void collect_errors() {
-        contract_assert(children.size() == error_handlers.size());
+        LIGHTER_ASSERT(children.size() == error_handlers.size());
         for (usize i = 0; i < children.size(); ++i) {
             if (children[i] && children[i]->state == AsyncNode::FAILED) {
                 error_handlers[i](*children[i], *this);
@@ -177,12 +175,12 @@ private:
 
     template <typename T, typename E>
     static void extract_error(AsyncNode &child, TaskGroup &g) {
-        if (child.propagated_exception) {
 #if LIGHTER_ENABLE_EXCEPTIONS
+        if (child.propagated_exception) {
             g.exceptions.push_back(child.propagated_exception);
-#endif
             return;
         }
+#endif
 
         if constexpr (!std::is_void_v<E>) {
             auto *promise = static_cast<TaskPromiseObject<T, E> *>(static_cast<TaskFrame *>(&child));

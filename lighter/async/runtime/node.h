@@ -1,7 +1,6 @@
 #pragma once
 
 #include <algorithm>
-#include <contracts>
 #include <coroutine>
 #include <cstdlib>
 #include <exception>
@@ -17,10 +16,6 @@ namespace lighter {
 
 struct SyncPrimitive;
 struct TaskFrame;
-
-namespace detail {
-bool task_frame_is_cancelled(const TaskFrame &frame) noexcept;
-} // namespace detail
 
 /// Type-erased base for all coroutine-related nodes in the Task tree.
 ///
@@ -106,18 +101,20 @@ private:
     /// Cancellation-checkpoint path of attach(): the awaiting Task was
     /// cancelled while it was executing, so instead of starting new work
     /// under it, finalize it at this suspension point.
-    std::coroutine_handle<> attach_cancelled(TaskFrame &parent) pre(detail::task_frame_is_cancelled(parent));
+    std::coroutine_handle<> attach_cancelled(TaskFrame &parent);
 
 public:
-    std::coroutine_handle<> on_child_complete(AsyncNode &child) pre(&child != this);
+    std::coroutine_handle<> on_child_complete(AsyncNode &child);
 
-    static void resume_and_drain(std::coroutine_handle<> handle) pre(handle != nullptr);
+    static void resume_and_drain(std::coroutine_handle<> handle);
 
 protected:
     explicit AsyncNode(NodeKind k) : kind(k) {}
 
+#if LIGHTER_ENABLE_EXCEPTIONS
 public:
     std::exception_ptr propagated_exception;
+#endif
 };
 
 struct TaskFrame : AsyncNode {
@@ -180,10 +177,6 @@ private:
 
     error_hook error_hook_fn = nullptr;
 };
-
-namespace detail {
-inline bool task_frame_is_cancelled(const TaskFrame &frame) noexcept { return frame.state == AsyncNode::CANCELLED; }
-} // namespace detail
 
 struct WaitNode : AsyncNode {
     friend struct AsyncNode;
@@ -350,9 +343,10 @@ protected:
     std::coroutine_handle<> settle_if_idle() noexcept;
 
     /// Delivers the final Outcome to the parent. Runs exactly once.
-    std::coroutine_handle<> settle() noexcept pre(pending == 0 && parent != nullptr && !settled && parent->is_task_frame());
+    std::coroutine_handle<> settle() noexcept;
 
-    std::coroutine_handle<> arm_and_resume(AsyncNode &parent_node, std::source_location loc) noexcept pre(parent_node.is_task_frame()) {
+    std::coroutine_handle<> arm_and_resume(AsyncNode &parent_node, std::source_location loc) noexcept {
+        LIGHTER_ASSERT(parent_node.is_task_frame());
 
         this->location = loc;
 
@@ -374,14 +368,16 @@ protected:
         first_cancel_child = k_npos;
         decision = Decision::NONE;
         settled = false;
+#if LIGHTER_ENABLE_EXCEPTIONS
         propagated_exception = nullptr;
+#endif
         state = RUNNING;
 
         {
             Pin held(*this);
 
             for (auto *child : children) {
-                contract_assert(child != nullptr);
+                LIGHTER_ASSERT(child != nullptr);
                 child->attach(*this, location);
             }
 
@@ -416,7 +412,7 @@ protected:
     AsyncNode *parent = nullptr;
 
 public:
-    void complete() noexcept pre(parent != nullptr);
+    void complete() noexcept;
 
     const AsyncNode *get_parent() const noexcept { return parent; }
 };

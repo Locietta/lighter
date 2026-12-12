@@ -1,13 +1,12 @@
 #include "loop.h"
 
 #include <atomic>
-#include <contracts>
 #include <deque>
-#include <functional>
 #include <mutex>
 #include <vector>
 
 #include <lighter/types.hpp>
+#include <lighter/utils/panic.h>
 #include <lighter/async/detail/libuv_helper.h>
 #include <lighter/async/io/watcher.h>
 #include <lighter/async/runtime/node.h>
@@ -17,7 +16,7 @@ namespace lighter {
 struct Relay::Self {
     uv_async_t async = {};
     std::mutex mutex;
-    std::vector<std::move_only_function<void()>> queue;
+    std::vector<UniqueFn<void()>> queue;
     std::atomic<i32> count{0};
 };
 
@@ -36,12 +35,12 @@ struct EventLoop::Self : Relay::Self {
     /// callback phase (Timer, Idle, poll, Check) it was enqueued from.
     std::deque<IoOp *> yields_staged;
     std::deque<IoOp *> yields_ready;
-    std::vector<std::move_only_function<void()>> destroy_callbacks;
+    std::vector<UniqueFn<void()>> destroy_callbacks;
 };
 
 static void on_relay(uv_async_t *handle) {
     auto *self = static_cast<EventLoop::Self *>(handle->data);
-    std::vector<std::move_only_function<void()>> batch;
+    std::vector<UniqueFn<void()>> batch;
     {
         std::lock_guard lock(self->mutex);
         batch = std::move(self->queue);
@@ -104,7 +103,7 @@ void Relay::release_hold() noexcept {
     self = nullptr;
 }
 
-void Relay::send(std::move_only_function<void()> callback) {
+void Relay::send(UniqueFn<void()> callback) {
     if (!self) {
         return;
     }
@@ -123,6 +122,7 @@ void Relay::hold() noexcept {
 }
 
 void Relay::release() noexcept {
+    LIGHTER_ASSERT(!self || holds > 0);
     if (!self || holds == 0) {
         return;
     }
@@ -136,7 +136,10 @@ Relay EventLoop::create_relay(Relay::KeepAlive keep_alive) { return Relay(self.g
 
 static thread_local EventLoop *current_loop = nullptr;
 
-EventLoop &EventLoop::current() { return *current_loop; }
+EventLoop &EventLoop::current() {
+    LIGHTER_ASSERT(has_current());
+    return *current_loop;
+}
 
 bool EventLoop::has_current() noexcept { return current_loop != nullptr; }
 
@@ -170,6 +173,7 @@ void each(uv_idle_t *idle) {
 }
 
 void EventLoop::schedule(AsyncNode &frame, std::source_location loc) {
+    LIGHTER_ASSERT(self != nullptr && frame.state == AsyncNode::PENDING);
     frame.state = AsyncNode::RUNNING;
     frame.location = loc;
     auto &loop = *this;
@@ -181,6 +185,7 @@ void EventLoop::schedule(AsyncNode &frame, std::source_location loc) {
 }
 
 void EventLoop::start(AsyncNode &frame, std::source_location loc) {
+    LIGHTER_ASSERT(self != nullptr && frame.state == AsyncNode::PENDING);
     frame.state = AsyncNode::RUNNING;
     frame.location = loc;
 
@@ -220,7 +225,7 @@ void EventLoop::defer_resume(AsyncNode &node) {
 
 void EventLoop::drain_deferred() { drain_deferred_queue(self.get()); }
 
-void EventLoop::on_destroy(std::move_only_function<void()> callback) { self->destroy_callbacks.push_back(std::move(callback)); }
+void EventLoop::on_destroy(UniqueFn<void()> callback) { self->destroy_callbacks.push_back(std::move(callback)); }
 
 YieldAwaiter::YieldAwaiter(EventLoop &loop) noexcept : loop(&loop) {
     // Cancellation needs no action: the op is intentionally left queued, and
@@ -282,7 +287,7 @@ EventLoop::~EventLoop() {
         }
     };
 
-    contract_assert(self->count.load(std::memory_order_acquire) == 0);
+    LIGHTER_ASSERT(self->count.load(std::memory_order_acquire) == 0);
 
     {
         // Also waits out a Relay still inside wake_and_drop_hold() on another

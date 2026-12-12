@@ -1,12 +1,12 @@
 #pragma once
 
-#include <contracts>
 #include <concepts>
 #include <deque>
 #include <optional>
 #include <utility>
 
 #include <lighter/types.hpp>
+#include <lighter/utils/panic.h>
 #include <lighter/async/detail/libuv_helper.h>
 #include <lighter/async/io/stream.h>
 #include <lighter/async/runtime/node.h>
@@ -63,7 +63,8 @@ struct AwaitOp : IoOp {
     AwaitOp() : IoOp(Kind) { this->action = &Derived::on_cancel; }
 
     template <typename CleanupFn>
-    static void complete_cancel(IoOp *op, CleanupFn &&cleanup) noexcept pre(op != nullptr) {
+    static void complete_cancel(IoOp *op, CleanupFn &&cleanup) noexcept {
+        LIGHTER_ASSERT(op != nullptr);
         auto *aw = static_cast<Derived *>(op);
         cleanup(*aw);
         aw->complete();
@@ -86,7 +87,8 @@ struct QueuedDelivery : WaiterBinding<ResultT> {
 
     bool has_pending() const noexcept { return !pending.empty(); }
 
-    ResultT take_pending() pre(!pending.empty()) {
+    ResultT take_pending() {
+        LIGHTER_ASSERT(!pending.empty());
         auto out = std::move(pending.front());
         pending.pop_front();
         return out;
@@ -111,7 +113,10 @@ struct LatchedDelivery : WaiterBinding<ResultT> {
 
     bool has_pending() const noexcept { return pending.has_value(); }
 
-    const ResultT &peek_pending() const noexcept pre(pending.has_value()) { return *pending; }
+    const ResultT &peek_pending() const noexcept {
+        LIGHTER_ASSERT(pending.has_value());
+        return *pending;
+    }
 
     void deliver(ResultT value) {
         pending = value;
@@ -131,7 +136,8 @@ struct LatestValueDelivery : WaiterBinding<Result<ValueT>> {
 
     bool has_pending() const noexcept { return pending.has_value(); }
 
-    Result<ValueT> take_pending() pre(pending.has_value()) {
+    Result<ValueT> take_pending() {
+        LIGHTER_ASSERT(pending.has_value());
         Result<ValueT> out(std::move(*pending));
         pending.reset();
         return out;

@@ -1,12 +1,13 @@
 #include "sync.h"
 
-#include <contracts>
-
+#include <lighter/utils/panic.h>
 #include <lighter/async/io/loop.h>
 
 namespace lighter {
 
 void SyncPrimitive::insert(WaitNode *link) {
+    LIGHTER_ASSERT(link != nullptr && link->resource == nullptr && link->prev == nullptr && link->next == nullptr);
+
     link->resource = this;
 
     if (tail) {
@@ -20,6 +21,8 @@ void SyncPrimitive::insert(WaitNode *link) {
 }
 
 void SyncPrimitive::remove(WaitNode *link) {
+    LIGHTER_ASSERT(link != nullptr && link->resource == this);
+
     if (link->prev) {
         link->prev->next = link->next;
     } else {
@@ -38,6 +41,8 @@ void SyncPrimitive::remove(WaitNode *link) {
 }
 
 bool SyncPrimitive::resume_waiter(WaitNode &link) noexcept {
+    LIGHTER_ASSERT(link.parent != nullptr && EventLoop::has_current());
+
     auto *awaiting = link.parent;
     if (awaiting->is_cancelled()) {
         link.parent = nullptr;
@@ -49,6 +54,8 @@ bool SyncPrimitive::resume_waiter(WaitNode &link) noexcept {
 }
 
 bool SyncPrimitive::cancel_waiter(WaitNode &link) noexcept {
+    LIGHTER_ASSERT(link.parent != nullptr && EventLoop::has_current());
+
     auto *awaiting = link.parent;
     if (awaiting->is_cancelled()) {
         link.parent = nullptr;

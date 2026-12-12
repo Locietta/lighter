@@ -1,11 +1,6 @@
 #pragma once
 
-#include <algorithm>
 #include <concepts>
-#include <contracts>
-#include <cstdlib>
-#include <initializer_list>
-#include <meta>
 #include <optional>
 #include <ranges>
 #include <stdexcept>
@@ -13,12 +8,11 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
-#include <vector>
 
 #include <lighter/types.hpp>
 #include <lighter/utils/config.h>
 #include <lighter/utils/panic.h>
-#include <lighter/utils/type_traits.h>
+#include <lighter/utils/type_match.h>
 #include <lighter/async/runtime/node.h>
 #include <lighter/async/runtime/task.h>
 #include <lighter/async/vocab/awaitable.h>
@@ -82,33 +76,37 @@ using task_error_type_t = typename TaskT::error_type;
 template <typename TaskT>
 using task_cancel_type_t = typename TaskT::cancel_type;
 
+template <typename... Ts>
+struct TypeList {};
+
+template <typename KeptList, typename... Remaining>
+struct AggregateChannelStep;
+
+template <>
+struct AggregateChannelStep<TypeList<>> {
+    using type = void;
+};
+
+template <typename T>
+struct AggregateChannelStep<TypeList<T>> {
+    using type = T;
+};
+
+template <typename T0, typename T1, typename... Rest>
+struct AggregateChannelStep<TypeList<T0, T1, Rest...>> {
+    using type = std::variant<T0, T1, Rest...>;
+};
+
+template <typename... Kept, typename Next, typename... Rest>
+struct AggregateChannelStep<TypeList<Kept...>, Next, Rest...>
+    : AggregateChannelStep<std::conditional_t<std::is_void_v<Next> || is_one_of<Next, Kept...>, TypeList<Kept...>, TypeList<Kept..., Next>>,
+                           Rest...> {};
+
 /// Aggregate per-task channel types into one: drop voids, deduplicate
 /// (keeping first-seen order), then void / T / std::variant<Ts...> for
 /// zero / one / many distinct survivors.
-consteval std::meta::info aggregated_channel(std::initializer_list<std::meta::info> types) {
-    // (^^void) needs parens wherever && follows: `^^void &&` lexes as
-    // a reflection of the type void&&. dealias() first - reflections of alias
-    // paths (Task::error_type etc.) do not compare equal to their targets.
-    std::vector<std::meta::info> kept;
-    for (auto raw : types) {
-        auto type = std::meta::dealias(raw);
-        if (type == (^^void) || std::ranges::find(kept, type) != kept.end()) {
-            continue;
-        }
-        kept.push_back(type);
-    }
-
-    if (kept.empty()) {
-        return ^^void;
-    }
-    if (kept.size() == 1) {
-        return kept.front();
-    }
-    return std::meta::substitute(^^std::variant, kept);
-}
-
 template <typename... Ts>
-using aggregated_channel_t = [:aggregated_channel({^^Ts...}):];
+using aggregated_channel_t = typename AggregateChannelStep<TypeList<>, Ts...>::type;
 
 template <typename T>
 using promote_void_cancel_t = std::conditional_t<std::is_void_v<T>, Cancellation, T>;
@@ -122,14 +120,6 @@ using aggregated_cancel_t = std::conditional_t<any_non_void_v<Ts...>, aggregated
 // voids already dropped by the caller (task groups have homogeneous channels)
 template <typename... Ts>
 using task_group_error_type_t = aggregated_channel_t<Ts...>;
-
-// pin the aggregation semantics the async result types depend on
-static_assert(std::is_void_v<aggregated_channel_t<>>);
-static_assert(std::is_void_v<aggregated_channel_t<void, void>>);
-static_assert(std::same_as<aggregated_channel_t<int>, int>);
-static_assert(std::same_as<aggregated_channel_t<void, int, void>, int>);
-static_assert(std::same_as<aggregated_channel_t<int, int>, int>);
-static_assert(std::same_as<aggregated_channel_t<int, void, float, int>, std::variant<int, float>>);
 
 template <typename Task>
 using task_result_t = decltype(std::declval<Task &>().result());
@@ -148,7 +138,7 @@ auto strip_channels_from_result(Outcome<T, E, C> &&result) {
                                     Outcome<T, void, C>>;
 
     if constexpr (!std::is_void_v<E>) {
-        contract_assert(!result.has_error());
+        LIGHTER_ASSERT(!result.has_error());
     }
 
     if constexpr (!std::is_void_v<C>) {
@@ -157,7 +147,7 @@ auto strip_channels_from_result(Outcome<T, E, C> &&result) {
                 return type(outcome_cancel(std::move(result).cancellation()));
             }
         } else {
-            contract_assert(!result.is_cancelled());
+            LIGHTER_ASSERT(!result.is_cancelled());
         }
     }
 

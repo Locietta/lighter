@@ -1,14 +1,16 @@
 #include "ringbuffer.h"
 
 #include <algorithm>
-#include <contracts>
 #include <cstring>
 
 #include <lighter/types.hpp>
+#include <lighter/utils/panic.h>
 
 namespace lighter {
 
 usize RingBuffer::read(char *dest, usize len) {
+    LIGHTER_ASSERT(dest != nullptr || len == 0);
+
     const usize to_read = std::min(len, size);
     if (to_read == 0) {
         return 0;
@@ -42,7 +44,7 @@ std::pair<const char *, usize> RingBuffer::get_read_ptr() const {
         contiguous = capacity - head;
     }
 
-    contract_assert(contiguous > 0);
+    LIGHTER_ASSERT(contiguous > 0);
     return {storage.get() + head, contiguous};
 }
 

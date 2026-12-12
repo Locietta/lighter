@@ -1,7 +1,5 @@
 #pragma once
 
-#include <contracts>
-#include <functional>
 #include <memory>
 #include <source_location>
 #include <tuple>
@@ -9,6 +7,8 @@
 #include <utility>
 
 #include <lighter/types.hpp>
+#include <lighter/utils/function.h>
+#include <lighter/utils/panic.h>
 #include <lighter/async/runtime/node.h>
 
 struct uv_loop_s;
@@ -77,7 +77,7 @@ struct Relay {
     /// on the loop thread in FIFO enqueue order. Concurrent producers
     /// are serialized by a Mutex, so cross-thread ordering follows
     /// Mutex acquisition order.
-    void send(std::move_only_function<void()> callback);
+    void send(UniqueFn<void()> callback);
 
     /// Keeps the Event loop alive while work outside libuv is expected to
     /// deliver through this Relay. Holds nest and must be balanced.
@@ -87,7 +87,7 @@ struct Relay {
 
     /// Releasing an inert Relay is a safe no-op. Live Relay holds must still
     /// be balanced.
-    void release() noexcept pre(!self || holds > 0);
+    void release() noexcept;
 
     bool holding_loop() const noexcept { return holds > 0; }
 
@@ -116,7 +116,7 @@ struct EventLoop {
     ~EventLoop();
 
     /// Returns the Event loop running on the current thread.
-    static EventLoop &current() pre(has_current());
+    static EventLoop &current();
 
     /// Returns true if a loop is running on the current thread.
     static bool has_current() noexcept;
@@ -151,7 +151,7 @@ struct EventLoop {
     ///
     /// NOT thread-safe: intended for loop-affine subsystems that need to
     /// release handles tied to this loop.
-    void on_destroy(std::move_only_function<void()> callback);
+    void on_destroy(UniqueFn<void()> callback);
 
     /// Schedules a Task for execution on this Event loop.
     /// If the Task is passed by rvalue (temporary), the loop takes ownership
@@ -160,8 +160,8 @@ struct EventLoop {
     /// Task alive until it has completed (typically until run() returns);
     /// destroying it earlier destroys a running coroutine frame.
     template <typename TaskT>
-    void schedule(TaskT &&task, std::source_location location = std::source_location::current())
-        pre(self != nullptr && task.h != nullptr && task.h.promise().state == AsyncNode::PENDING) {
+    void schedule(TaskT &&task, std::source_location location = std::source_location::current()) {
+        LIGHTER_ASSERT(self != nullptr && task.h != nullptr && task.h.promise().state == AsyncNode::PENDING);
         auto &promise = task.h.promise();
         if constexpr (std::is_rvalue_reference_v<TaskT &&>) {
             promise.root = true;
@@ -186,10 +186,9 @@ struct EventLoop {
 private:
     /// Starts a lifetime-bound background Task immediately so its owner can
     /// cancel it before run().
-    void start(AsyncNode &frame, std::source_location location = std::source_location::current())
-        pre(self != nullptr && frame.state == AsyncNode::PENDING);
+    void start(AsyncNode &frame, std::source_location location = std::source_location::current());
 
-    void schedule(AsyncNode &frame, std::source_location location) pre(self != nullptr && frame.state == AsyncNode::PENDING);
+    void schedule(AsyncNode &frame, std::source_location location);
 
     std::unique_ptr<Self> self;
 };

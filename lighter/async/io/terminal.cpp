@@ -10,6 +10,7 @@
 #include <thread>
 #include <utility>
 
+#include <lighter/async/detail/libuv_helper.h>
 #include <lighter/async/detail/native_event_queue.h>
 #include <lighter/async/detail/terminal_input_decoder.h>
 #include <lighter/utils/panic.h>
@@ -43,7 +44,7 @@ struct TerminalSession::Self {
     Options options;
     i32 input_fd = -1;
     i32 output_fd = -1;
-    std::thread worker;
+    uv::WorkerThread worker;
     Lifecycle lifecycle = Lifecycle::EMPTY;
     bool owns_process_terminal = false;
     bool virtual_input = true;
@@ -93,20 +94,6 @@ struct TerminalSession::Self {
 namespace {
 
 std::atomic<TerminalSession::Self *> g_terminal_owner{nullptr};
-
-TerminalEvent key_event(TerminalKey key, TerminalModifiers modifiers = TerminalModifiers::NONE, std::string text = {}, i32 repeat = 1,
-                        bool pressed = true) {
-    return TerminalEvent{
-        .kind = TerminalEventKind::KEY,
-        .key = key,
-        .modifiers = modifiers,
-        .text = std::move(text),
-        .repeat = repeat,
-        .pressed = pressed,
-    };
-}
-
-TerminalEvent text_event(std::string text) { return TerminalEvent{.kind = TerminalEventKind::TEXT, .text = std::move(text)}; }
 
 /// Snapshot of what it takes to hand the terminal back to the shell from a
 /// panic, contract violation, or std::terminate, where the session object is
@@ -222,6 +209,20 @@ std::string terminal_features(const TerminalSession::Options &options, bool enab
 }
 
 #ifdef _WIN32
+
+TerminalEvent key_event(TerminalKey key, TerminalModifiers modifiers = TerminalModifiers::NONE, std::string text = {}, i32 repeat = 1,
+                        bool pressed = true) {
+    return TerminalEvent{
+        .kind = TerminalEventKind::KEY,
+        .key = key,
+        .modifiers = modifiers,
+        .text = std::move(text),
+        .repeat = repeat,
+        .pressed = pressed,
+    };
+}
+
+TerminalEvent text_event(std::string text) { return TerminalEvent{.kind = TerminalEventKind::TEXT, .text = std::move(text)}; }
 
 bool conpty_requested() noexcept {
     const auto *value = std::getenv("LIGHTER_CONPTY");
@@ -927,9 +928,7 @@ Error TerminalSession::Self::start_worker() {
     std::array<char, 64> buffer{};
     while (::read(stop_read, buffer.data(), buffer.size()) > 0) {}
 #endif
-    try {
-        worker = std::thread(run_terminal_worker, this);
-    } catch (...) {
+    if (worker.start<run_terminal_worker>(this)) {
         return Error::k_resource_temporarily_unavailable;
     }
     lifecycle = Lifecycle::RUNNING;
@@ -946,9 +945,7 @@ void TerminalSession::Self::stop_worker() noexcept {
     const u8 byte = 1;
     [[maybe_unused]] const auto written = ::write(stop_write, &byte, sizeof(byte));
 #endif
-    if (worker.joinable()) {
-        worker.join();
-    }
+    worker.join();
     lifecycle = Lifecycle::ACTIVE;
 }
 

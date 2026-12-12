@@ -1,12 +1,11 @@
 #include "node.h"
 
-#include <contracts>
 #include <exception>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include <lighter/async/detail/libuv_helper.h>
+#include <lighter/utils/panic.h>
 #include <lighter/async/io/loop.h>
 #include <lighter/async/runtime/sync.h>
 
@@ -24,7 +23,7 @@ void drain_pending_destroys() {
         auto queued = std::move(pending_frame_destroys);
         pending_frame_destroys.clear();
         for (auto handle : queued) {
-            contract_assert(handle != nullptr);
+            LIGHTER_ASSERT(handle != nullptr);
             handle.destroy();
         }
     }
@@ -35,9 +34,9 @@ void drain_pending_destroys() {
 /// and nobody holds the Task object to call result(). Like an exception
 /// escaping a std::thread, that is fatal rather than silently dropped.
 [[noreturn]] void panic_unobserved_failure(const TaskFrame &frame) noexcept {
-    std::string message = "a detached Task failed and nothing observed it";
 #if LIGHTER_ENABLE_EXCEPTIONS
     if (frame.propagated_exception) {
+        std::string message = "a detached Task failed and nothing observed it";
         try {
             std::rethrow_exception(frame.propagated_exception);
         } catch (const std::exception &error) {
@@ -46,18 +45,17 @@ void drain_pending_destroys() {
         } catch (...) {
             message += ": non-standard exception";
         }
-    } else {
-        message += ": it returned an Error";
+        lighter::panic(message, frame.location);
     }
-#else
-    message += ": it returned an Error";
 #endif
-    lighter::panic(message, frame.location);
+    lighter::panic("a detached Task failed and nothing observed it: it returned an Error", frame.location);
 }
 
 } // namespace
 
 void AsyncNode::resume_and_drain(std::coroutine_handle<> handle) {
+    LIGHTER_ASSERT(handle != nullptr);
+
     static thread_local bool draining = false;
 
     const bool outermost = !draining;
@@ -96,6 +94,8 @@ std::coroutine_handle<> AggregateOp::settle_if_idle() noexcept {
 ///      intercepting, propagated upward via finalize otherwise;
 ///   3. success.
 std::coroutine_handle<> AggregateOp::settle() noexcept {
+    LIGHTER_ASSERT(pending == 0 && parent != nullptr && !settled && parent->is_task_frame());
+
     settled = true;
 
     auto *p = static_cast<TaskFrame *>(parent);
@@ -158,7 +158,7 @@ void AsyncNode::cancel() {
             }
             auto *p = self->parent;
             self->parent = nullptr;
-            contract_assert(p != nullptr);
+            LIGHTER_ASSERT(p != nullptr);
             auto next = p->on_child_complete(*self);
             AsyncNode::resume_and_drain(next);
             break;
@@ -185,7 +185,7 @@ void AsyncNode::cancel() {
 
         case NodeKind::SYSTEM_IO: {
             auto *self = static_cast<IoOp *>(this);
-            contract_assert(self->action != nullptr);
+            LIGHTER_ASSERT(self->action != nullptr);
             self->action(self);
             break;
         }
@@ -231,6 +231,8 @@ void AsyncNode::resume() {
 /// Called by libuv callbacks when an I/O operation completes.
 /// Preserves CANCELLED state if already set, then notifies the parent.
 void IoOp::complete() noexcept {
+    LIGHTER_ASSERT(parent != nullptr);
+
     if (state != CANCELLED) {
         state = FINISHED;
     }
@@ -246,6 +248,8 @@ void IoOp::complete() noexcept {
 /// is resumed while the parent's await_suspend is still on the stack; the
 /// compiler performs the transfer after it returns.
 std::coroutine_handle<> AsyncNode::attach_cancelled(TaskFrame &parent) {
+    LIGHTER_ASSERT(parent.is_cancelled());
+
     switch (kind) {
         case NodeKind::TASK:
             // Never started; the frame is destroyed together with the parent
@@ -397,6 +401,8 @@ std::coroutine_handle<> AsyncNode::finalize() {
 ///   first deciding Event, counts the child off, and settles once every
 ///   child has completed (structured completion).
 std::coroutine_handle<> AsyncNode::on_child_complete(AsyncNode &child) {
+    LIGHTER_ASSERT(&child != this);
+
     switch (kind) {
         case NodeKind::TASK: {
             auto self = static_cast<TaskFrame *>(this);
@@ -425,8 +431,8 @@ std::coroutine_handle<> AsyncNode::on_child_complete(AsyncNode &child) {
         case NodeKind::WHEN_ALL:
         case NodeKind::WHEN_ANY: {
             auto self = static_cast<AggregateOp *>(this);
-            contract_assert(!self->settled);
-            contract_assert(self->pending > 0);
+            LIGHTER_ASSERT(!self->settled);
+            LIGHTER_ASSERT(self->pending > 0);
 
             const bool intercepts = self->policy & INTERCEPT_CANCEL;
             // A cancelled child is a Cancellation Event unless the child
@@ -438,9 +444,9 @@ std::coroutine_handle<> AsyncNode::on_child_complete(AsyncNode &child) {
             if (child.state == FAILED) {
                 if (self->first_error_child == AggregateOp::k_npos) {
                     self->first_error_child = self->find_child_index(child);
-                    if (child.propagated_exception) {
-                        self->propagated_exception = child.propagated_exception;
-                    }
+#if LIGHTER_ENABLE_EXCEPTIONS
+                    self->propagated_exception = child.propagated_exception;
+#endif
                     // An Error upgrades any earlier decision.
                     self->decide(AggregateOp::Decision::FAILURE);
                 }
@@ -466,8 +472,8 @@ std::coroutine_handle<> AsyncNode::on_child_complete(AsyncNode &child) {
 
         case NodeKind::TASK_GROUP: {
             auto *self = static_cast<AggregateOp *>(this);
-            contract_assert(!self->settled);
-            contract_assert(self->pending > 0);
+            LIGHTER_ASSERT(!self->settled);
+            LIGHTER_ASSERT(self->pending > 0);
 
             if (child.state == FAILED) {
                 // A failed child aborts the group, and its Error must survive
@@ -495,7 +501,7 @@ std::coroutine_handle<> AsyncNode::on_child_complete(AsyncNode &child) {
             // own final suspension is the same pattern finalize() uses for
             // root tasks.
             if (child.state != FAILED) {
-                contract_assert(child.kind == NodeKind::TASK);
+                LIGHTER_ASSERT(child.kind == NodeKind::TASK);
                 self->children[self->find_child_index(child)] = nullptr;
                 self->reclaimed += 1;
                 auto handle = static_cast<TaskFrame &>(child).handle();

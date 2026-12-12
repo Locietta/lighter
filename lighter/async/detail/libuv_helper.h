@@ -1,6 +1,5 @@
 #pragma once
 
-#include <contracts>
 #include <concepts>
 #include <memory>
 #include <mutex>
@@ -14,7 +13,8 @@
 #include <uv.h>
 
 #include <lighter/types.hpp>
-#include <lighter/utils/type_traits.h>
+#include <lighter/utils/panic.h>
+#include <lighter/utils/type_match.h>
 #include <lighter/async/runtime/node.h>
 #include <lighter/async/vocab/error.h>
 #include <lighter/async/vocab/owned.h>
@@ -97,6 +97,34 @@ ALWAYS_INLINE Error status_to_error(StatusT status) noexcept {
     return {};
 }
 
+/// A native event worker whose startup can fail even in exception-free builds.
+/// The owner must wake it before joining and releasing its event handles.
+struct WorkerThread {
+    WorkerThread() = default;
+    WorkerThread(const WorkerThread &) = delete;
+    WorkerThread &operator=(const WorkerThread &) = delete;
+
+    ~WorkerThread() { LIGHTER_ASSERT(!running); }
+
+    template <auto Run, typename T>
+    [[nodiscard]] Error start(T *arg) noexcept {
+        LIGHTER_ASSERT(!running);
+        const auto status = ::uv_thread_create(&thread, [](void *ptr) { Run(static_cast<T *>(ptr)); }, arg);
+        running = status == 0;
+        return status_to_error(status);
+    }
+
+    void join() noexcept {
+        if (!running) return;
+        lighter::check(::uv_thread_join(&thread) == 0, "cannot join native event worker");
+        running = false;
+    }
+
+private:
+    uv_thread_t thread{};
+    bool running = false;
+};
+
 template <handle_like H>
 ALWAYS_INLINE bool is_active(const H &handle) noexcept {
     return ::uv_is_active(as_handle(handle)) != 0;
@@ -159,11 +187,15 @@ ALWAYS_INLINE i32 run(uv_loop_t &loop, uv_run_mode mode) noexcept { return ::uv_
 
 ALWAYS_INLINE void stop(uv_loop_t &loop) noexcept { ::uv_stop(&loop); }
 
-ALWAYS_INLINE void walk(uv_loop_t &loop, uv_walk_cb cb, void *arg) noexcept pre(cb != nullptr) { ::uv_walk(&loop, cb, arg); }
+ALWAYS_INLINE void walk(uv_loop_t &loop, uv_walk_cb cb, void *arg) noexcept {
+    LIGHTER_ASSERT(cb != nullptr);
+    ::uv_walk(&loop, cb, arg);
+}
 
 ALWAYS_INLINE void idle_init(uv_loop_t &loop, uv_idle_t &handle) noexcept { [[maybe_unused]] i32 rc = ::uv_idle_init(&loop, &handle); }
 
-ALWAYS_INLINE void idle_start(uv_idle_t &handle, uv_idle_cb cb) noexcept pre(cb != nullptr) {
+ALWAYS_INLINE void idle_start(uv_idle_t &handle, uv_idle_cb cb) noexcept {
+    LIGHTER_ASSERT(cb != nullptr);
     [[maybe_unused]] i32 rc = ::uv_idle_start(&handle, cb);
     // for cb != nullptr, idle start always succeeds
 }
@@ -184,7 +216,8 @@ ALWAYS_INLINE void prepare_init(uv_loop_t &loop, uv_prepare_t &handle) noexcept 
     [[maybe_unused]] i32 rc = ::uv_prepare_init(&loop, &handle);
 }
 
-ALWAYS_INLINE void prepare_start(uv_prepare_t &handle, uv_prepare_cb cb) noexcept pre(cb != nullptr) {
+ALWAYS_INLINE void prepare_start(uv_prepare_t &handle, uv_prepare_cb cb) noexcept {
+    LIGHTER_ASSERT(cb != nullptr);
     [[maybe_unused]] i32 rc = ::uv_prepare_start(&handle, cb);
     // for cb != nullptr, prepare start always succeeds
 }
@@ -193,7 +226,8 @@ ALWAYS_INLINE void prepare_stop(uv_prepare_t &handle) noexcept { [[maybe_unused]
 
 ALWAYS_INLINE void check_init(uv_loop_t &loop, uv_check_t &handle) noexcept { [[maybe_unused]] i32 rc = ::uv_check_init(&loop, &handle); }
 
-ALWAYS_INLINE void check_start(uv_check_t &handle, uv_check_cb cb) noexcept pre(cb != nullptr) {
+ALWAYS_INLINE void check_start(uv_check_t &handle, uv_check_cb cb) noexcept {
+    LIGHTER_ASSERT(cb != nullptr);
     [[maybe_unused]] i32 rc = ::uv_check_start(&handle, cb);
     // for cb != nullptr, check start always succeeds
 }
@@ -202,8 +236,8 @@ ALWAYS_INLINE void check_stop(uv_check_t &handle) noexcept { [[maybe_unused]] i3
 
 ALWAYS_INLINE void timer_init(uv_loop_t &loop, uv_timer_t &handle) noexcept { [[maybe_unused]] i32 rc = ::uv_timer_init(&loop, &handle); }
 
-ALWAYS_INLINE void timer_start(uv_timer_t &handle, uv_timer_cb cb, u64 timeout, u64 repeat) noexcept
-    pre(cb != nullptr && !is_closing(handle)) {
+ALWAYS_INLINE void timer_start(uv_timer_t &handle, uv_timer_cb cb, u64 timeout, u64 repeat) noexcept {
+    LIGHTER_ASSERT(cb != nullptr && !is_closing(handle));
     [[maybe_unused]] i32 rc = ::uv_timer_start(&handle, cb, timeout, repeat);
 }
 
@@ -213,21 +247,23 @@ ALWAYS_INLINE Error poll_init_socket(uv_loop_t &loop, uv_poll_t &handle, uv_os_s
     return status_to_error(::uv_poll_init_socket(&loop, &handle, socket));
 }
 
-ALWAYS_INLINE Error poll_start(uv_poll_t &handle, i32 events, uv_poll_cb cb) noexcept pre(cb != nullptr) {
+ALWAYS_INLINE Error poll_start(uv_poll_t &handle, i32 events, uv_poll_cb cb) noexcept {
+    LIGHTER_ASSERT(cb != nullptr);
     return status_to_error(::uv_poll_start(&handle, events, cb));
 }
 
 ALWAYS_INLINE Error poll_stop(uv_poll_t &handle) noexcept { return status_to_error(::uv_poll_stop(&handle)); }
 
-ALWAYS_INLINE Error queue_work(uv_loop_t &loop, uv_work_t &req, uv_work_cb work_cb, uv_after_work_cb after_work_cb) noexcept
-    pre(work_cb != nullptr) {
+ALWAYS_INLINE Error queue_work(uv_loop_t &loop, uv_work_t &req, uv_work_cb work_cb, uv_after_work_cb after_work_cb) noexcept {
+    LIGHTER_ASSERT(work_cb != nullptr);
     // Errors: UV_EINVAL for invalid arguments.
     return status_to_error(::uv_queue_work(&loop, &req, work_cb, after_work_cb));
 }
 
 template <stream_like S>
-ALWAYS_INLINE Error read_start(S &stream, uv_alloc_cb alloc_cb, uv_read_cb read_cb) noexcept pre(alloc_cb != nullptr)
-    pre(read_cb != nullptr) {
+ALWAYS_INLINE Error read_start(S &stream, uv_alloc_cb alloc_cb, uv_read_cb read_cb) noexcept {
+    LIGHTER_ASSERT(alloc_cb != nullptr);
+    LIGHTER_ASSERT(read_cb != nullptr);
     // Errors: UV_EINVAL / UV_EALREADY / UV_ENOTCONN
     return status_to_error(::uv_read_start(as_stream(stream), alloc_cb, read_cb));
 }
@@ -239,7 +275,8 @@ ALWAYS_INLINE void read_stop(S &stream) noexcept {
 }
 
 template <stream_like S>
-ALWAYS_INLINE Error write(uv_write_t &req, S &stream, std::span<const uv_buf_t> bufs, uv_write_cb cb) noexcept pre(!bufs.empty()) {
+ALWAYS_INLINE Error write(uv_write_t &req, S &stream, std::span<const uv_buf_t> bufs, uv_write_cb cb) noexcept {
+    LIGHTER_ASSERT(!bufs.empty());
     // Errors: stream state/fd/write precondition failures.
     return status_to_error(::uv_write(&req, as_stream(stream), bufs.data(), static_cast<u32>(bufs.size()), cb));
 }
@@ -250,7 +287,8 @@ ALWAYS_INLINE Error accept(Server &server, Client &client) noexcept {
 }
 
 template <stream_like S>
-ALWAYS_INLINE Error listen(S &stream, i32 backlog, uv_connection_cb cb) noexcept pre(cb != nullptr) {
+ALWAYS_INLINE Error listen(S &stream, i32 backlog, uv_connection_cb cb) noexcept {
+    LIGHTER_ASSERT(cb != nullptr);
     return status_to_error(::uv_listen(as_stream(stream), backlog, cb));
 }
 
@@ -260,13 +298,17 @@ ALWAYS_INLINE Error pipe_init(uv_loop_t &loop, uv_pipe_t &handle, i32 ipc) noexc
 
 ALWAYS_INLINE Error pipe_open(uv_pipe_t &handle, uv_file fd) noexcept { return status_to_error(::uv_pipe_open(&handle, fd)); }
 
-ALWAYS_INLINE Error pipe_bind2(uv_pipe_t &handle, const char *name, usize namelen, u32 flags) noexcept pre(name != nullptr)
-    pre(namelen > 0) {
+ALWAYS_INLINE Error pipe_bind2(uv_pipe_t &handle, const char *name, usize namelen, u32 flags) noexcept {
+    LIGHTER_ASSERT(name != nullptr);
+    LIGHTER_ASSERT(namelen > 0);
     return status_to_error(::uv_pipe_bind2(&handle, name, namelen, flags));
 }
 
 ALWAYS_INLINE Error pipe_connect2(uv_connect_t &req, uv_pipe_t &handle, const char *name, usize namelen, u32 flags,
-                                  uv_connect_cb cb) noexcept pre(cb != nullptr) pre(name != nullptr) pre(namelen > 0) {
+                                  uv_connect_cb cb) noexcept {
+    LIGHTER_ASSERT(cb != nullptr);
+    LIGHTER_ASSERT(name != nullptr);
+    LIGHTER_ASSERT(namelen > 0);
     return status_to_error(::uv_pipe_connect2(&req, &handle, name, namelen, flags, cb));
 }
 
@@ -278,17 +320,20 @@ ALWAYS_INLINE Error tcp_nodelay(uv_tcp_t &handle, bool enable) noexcept {
     return status_to_error(::uv_tcp_nodelay(&handle, enable ? 1 : 0));
 }
 
-ALWAYS_INLINE Error tcp_bind(uv_tcp_t &handle, const sockaddr *addr, u32 flags) noexcept pre(addr != nullptr) {
+ALWAYS_INLINE Error tcp_bind(uv_tcp_t &handle, const sockaddr *addr, u32 flags) noexcept {
+    LIGHTER_ASSERT(addr != nullptr);
     return status_to_error(::uv_tcp_bind(&handle, addr, flags));
 }
 
-ALWAYS_INLINE Error tcp_connect(uv_connect_t &req, uv_tcp_t &handle, const sockaddr *addr, uv_connect_cb cb) noexcept pre(addr != nullptr)
-    pre(cb != nullptr) {
+ALWAYS_INLINE Error tcp_connect(uv_connect_t &req, uv_tcp_t &handle, const sockaddr *addr, uv_connect_cb cb) noexcept {
+    LIGHTER_ASSERT(addr != nullptr);
+    LIGHTER_ASSERT(cb != nullptr);
     return status_to_error(::uv_tcp_connect(&req, &handle, addr, cb));
 }
 
 template <stream_like S>
-ALWAYS_INLINE Result<usize> try_write(S &stream, std::span<const uv_buf_t> bufs) noexcept pre(!bufs.empty()) {
+ALWAYS_INLINE Result<usize> try_write(S &stream, std::span<const uv_buf_t> bufs) noexcept {
+    LIGHTER_ASSERT(!bufs.empty());
     [[maybe_unused]] i32 rc = ::uv_try_write(as_stream(stream), bufs.data(), static_cast<u32>(bufs.size()));
     if (rc < 0) {
         return outcome_error(Error(rc));
@@ -316,7 +361,8 @@ ALWAYS_INLINE Error udp_init_ex(uv_loop_t &loop, uv_udp_t &handle, u32 flags) no
 
 ALWAYS_INLINE Error udp_open(uv_udp_t &handle, uv_os_sock_t sock) noexcept { return status_to_error(::uv_udp_open(&handle, sock)); }
 
-ALWAYS_INLINE Error udp_bind(uv_udp_t &handle, const sockaddr *addr, u32 flags) noexcept pre(addr != nullptr) {
+ALWAYS_INLINE Error udp_bind(uv_udp_t &handle, const sockaddr *addr, u32 flags) noexcept {
+    LIGHTER_ASSERT(addr != nullptr);
     return status_to_error(::uv_udp_bind(&handle, addr, flags));
 }
 
@@ -324,20 +370,25 @@ ALWAYS_INLINE Error udp_connect(uv_udp_t &handle, const sockaddr *addr) noexcept
     return status_to_error(::uv_udp_connect(&handle, addr));
 }
 
-ALWAYS_INLINE Error udp_recv_start(uv_udp_t &handle, uv_alloc_cb alloc_cb, uv_udp_recv_cb recv_cb) noexcept pre(alloc_cb != nullptr)
-    pre(recv_cb != nullptr) {
+ALWAYS_INLINE Error udp_recv_start(uv_udp_t &handle, uv_alloc_cb alloc_cb, uv_udp_recv_cb recv_cb) noexcept {
+    LIGHTER_ASSERT(alloc_cb != nullptr);
+    LIGHTER_ASSERT(recv_cb != nullptr);
     return status_to_error(::uv_udp_recv_start(&handle, alloc_cb, recv_cb));
 }
 
-ALWAYS_INLINE void udp_recv_stop(uv_udp_t &handle) noexcept pre(handle.type == UV_UDP) { ::uv_udp_recv_stop(&handle); }
+ALWAYS_INLINE void udp_recv_stop(uv_udp_t &handle) noexcept {
+    LIGHTER_ASSERT(handle.type == UV_UDP);
+    ::uv_udp_recv_stop(&handle);
+}
 
 ALWAYS_INLINE Error udp_send(uv_udp_send_t &req, uv_udp_t &handle, std::span<const uv_buf_t> bufs, const sockaddr *addr,
-                             uv_udp_send_cb cb) noexcept pre(!bufs.empty()) {
+                             uv_udp_send_cb cb) noexcept {
+    LIGHTER_ASSERT(!bufs.empty());
     return status_to_error(::uv_udp_send(&req, &handle, bufs.data(), static_cast<u32>(bufs.size()), addr, cb));
 }
 
-ALWAYS_INLINE Result<usize> udp_try_send(uv_udp_t &handle, std::span<const uv_buf_t> bufs, const sockaddr *addr) noexcept
-    pre(!bufs.empty()) {
+ALWAYS_INLINE Result<usize> udp_try_send(uv_udp_t &handle, std::span<const uv_buf_t> bufs, const sockaddr *addr) noexcept {
+    LIGHTER_ASSERT(!bufs.empty());
     [[maybe_unused]] i32 rc = ::uv_udp_try_send(&handle, bufs.data(), static_cast<u32>(bufs.size()), addr);
     if (rc < 0) {
         return outcome_error(Error(rc));
@@ -390,7 +441,8 @@ ALWAYS_INLINE usize udp_get_send_queue_count(const uv_udp_t &handle) noexcept { 
 /// uv_spawn internally registers a SIGCHLD handler in a process-global
 /// red-black tree that is NOT thread-safe.  Serialise all spawn calls
 /// so that concurrent Event-loops on different threads do not race.
-inline Error spawn(uv_loop_t &loop, uv_process_t &process, const uv_process_options_t &options) noexcept pre(options.file != nullptr) {
+inline Error spawn(uv_loop_t &loop, uv_process_t &process, const uv_process_options_t &options) noexcept {
+    LIGHTER_ASSERT(options.file != nullptr);
     static std::mutex spawn_mutex;
     std::lock_guard lock(spawn_mutex);
     return status_to_error(::uv_spawn(&loop, &process, &options));
@@ -402,19 +454,25 @@ ALWAYS_INLINE Error process_kill(uv_process_t &process, i32 signum) noexcept {
 
 ALWAYS_INLINE uv_buf_t buf_init(char *base, u32 len) noexcept { return ::uv_buf_init(base, len); }
 
-ALWAYS_INLINE Error ip4_addr(const char *ip, i32 port, sockaddr_in &out) noexcept pre(ip != nullptr) {
+ALWAYS_INLINE Error ip4_addr(const char *ip, i32 port, sockaddr_in &out) noexcept {
+    LIGHTER_ASSERT(ip != nullptr);
     return status_to_error(::uv_ip4_addr(ip, port, &out));
 }
 
-ALWAYS_INLINE Error ip6_addr(const char *ip, i32 port, sockaddr_in6 &out) noexcept pre(ip != nullptr) {
+ALWAYS_INLINE Error ip6_addr(const char *ip, i32 port, sockaddr_in6 &out) noexcept {
+    LIGHTER_ASSERT(ip != nullptr);
     return status_to_error(::uv_ip6_addr(ip, port, &out));
 }
 
-ALWAYS_INLINE Error ip4_name(const sockaddr_in &src, char *dst, usize size) noexcept pre(dst != nullptr) pre(size > 0) {
+ALWAYS_INLINE Error ip4_name(const sockaddr_in &src, char *dst, usize size) noexcept {
+    LIGHTER_ASSERT(dst != nullptr);
+    LIGHTER_ASSERT(size > 0);
     return status_to_error(::uv_ip4_name(&src, dst, size));
 }
 
-ALWAYS_INLINE Error ip6_name(const sockaddr_in6 &src, char *dst, usize size) noexcept pre(dst != nullptr) pre(size > 0) {
+ALWAYS_INLINE Error ip6_name(const sockaddr_in6 &src, char *dst, usize size) noexcept {
+    LIGHTER_ASSERT(dst != nullptr);
+    LIGHTER_ASSERT(size > 0);
     return status_to_error(::uv_ip6_name(&src, dst, size));
 }
 
@@ -425,42 +483,51 @@ ALWAYS_INLINE std::string_view strerror(i32 code) noexcept {
 
 ALWAYS_INLINE void fs_req_cleanup(uv_fs_t &req) noexcept { ::uv_fs_req_cleanup(&req); }
 
-ALWAYS_INLINE Error fs_unlink(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_fs_cb cb) noexcept pre(path != nullptr) {
+ALWAYS_INLINE Error fs_unlink(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_unlink(&loop, &req, path, cb));
 }
 
-ALWAYS_INLINE Error fs_mkdir(uv_loop_t &loop, uv_fs_t &req, const char *path, i32 mode, uv_fs_cb cb) noexcept pre(path != nullptr) {
+ALWAYS_INLINE Error fs_mkdir(uv_loop_t &loop, uv_fs_t &req, const char *path, i32 mode, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_mkdir(&loop, &req, path, mode, cb));
 }
 
-ALWAYS_INLINE Error fs_stat(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_fs_cb cb) noexcept pre(path != nullptr) {
+ALWAYS_INLINE Error fs_stat(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_stat(&loop, &req, path, cb));
 }
 
-ALWAYS_INLINE Error fs_copyfile(uv_loop_t &loop, uv_fs_t &req, const char *path, const char *new_path, i32 flags, uv_fs_cb cb) noexcept
-    pre(path != nullptr) pre(new_path != nullptr) {
+ALWAYS_INLINE Error fs_copyfile(uv_loop_t &loop, uv_fs_t &req, const char *path, const char *new_path, i32 flags, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
+    LIGHTER_ASSERT(new_path != nullptr);
     return status_to_error(::uv_fs_copyfile(&loop, &req, path, new_path, flags, cb));
 }
 
-ALWAYS_INLINE Error fs_mkdtemp(uv_loop_t &loop, uv_fs_t &req, const char *tpl, uv_fs_cb cb) noexcept pre(tpl != nullptr) {
+ALWAYS_INLINE Error fs_mkdtemp(uv_loop_t &loop, uv_fs_t &req, const char *tpl, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(tpl != nullptr);
     return status_to_error(::uv_fs_mkdtemp(&loop, &req, tpl, cb));
 }
 
-ALWAYS_INLINE Error fs_mkstemp(uv_loop_t &loop, uv_fs_t &req, const char *tpl, uv_fs_cb cb) noexcept pre(tpl != nullptr) {
+ALWAYS_INLINE Error fs_mkstemp(uv_loop_t &loop, uv_fs_t &req, const char *tpl, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(tpl != nullptr);
     return status_to_error(::uv_fs_mkstemp(&loop, &req, tpl, cb));
 }
 
-ALWAYS_INLINE Error fs_rmdir(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_fs_cb cb) noexcept pre(path != nullptr) {
+ALWAYS_INLINE Error fs_rmdir(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_rmdir(&loop, &req, path, cb));
 }
 
-ALWAYS_INLINE Error fs_scandir(uv_loop_t &loop, uv_fs_t &req, const char *path, i32 flags, uv_fs_cb cb) noexcept pre(path != nullptr) {
+ALWAYS_INLINE Error fs_scandir(uv_loop_t &loop, uv_fs_t &req, const char *path, i32 flags, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_scandir(&loop, &req, path, flags, cb));
 }
 
 ALWAYS_INLINE Error fs_scandir_next(uv_fs_t &req, uv_dirent_t &ent) noexcept { return Error(::uv_fs_scandir_next(&req, &ent)); }
 
-ALWAYS_INLINE Error fs_opendir(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_fs_cb cb) noexcept pre(path != nullptr) {
+ALWAYS_INLINE Error fs_opendir(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_opendir(&loop, &req, path, cb));
 }
 
@@ -476,12 +543,14 @@ ALWAYS_INLINE Error fs_fstat(uv_loop_t &loop, uv_fs_t &req, uv_file file, uv_fs_
     return status_to_error(::uv_fs_fstat(&loop, &req, file, cb));
 }
 
-ALWAYS_INLINE Error fs_lstat(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_fs_cb cb) noexcept pre(path != nullptr) {
+ALWAYS_INLINE Error fs_lstat(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_lstat(&loop, &req, path, cb));
 }
 
-ALWAYS_INLINE Error fs_rename(uv_loop_t &loop, uv_fs_t &req, const char *path, const char *new_path, uv_fs_cb cb) noexcept
-    pre(path != nullptr) pre(new_path != nullptr) {
+ALWAYS_INLINE Error fs_rename(uv_loop_t &loop, uv_fs_t &req, const char *path, const char *new_path, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
+    LIGHTER_ASSERT(new_path != nullptr);
     return status_to_error(::uv_fs_rename(&loop, &req, path, new_path, cb));
 }
 
@@ -502,16 +571,18 @@ ALWAYS_INLINE Error fs_sendfile(uv_loop_t &loop, uv_fs_t &req, uv_file out_file,
     return status_to_error(::uv_fs_sendfile(&loop, &req, out_file, in_file, in_offset, length, cb));
 }
 
-ALWAYS_INLINE Error fs_access(uv_loop_t &loop, uv_fs_t &req, const char *path, i32 mode, uv_fs_cb cb) noexcept pre(path != nullptr) {
+ALWAYS_INLINE Error fs_access(uv_loop_t &loop, uv_fs_t &req, const char *path, i32 mode, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_access(&loop, &req, path, mode, cb));
 }
 
-ALWAYS_INLINE Error fs_chmod(uv_loop_t &loop, uv_fs_t &req, const char *path, i32 mode, uv_fs_cb cb) noexcept pre(path != nullptr) {
+ALWAYS_INLINE Error fs_chmod(uv_loop_t &loop, uv_fs_t &req, const char *path, i32 mode, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_chmod(&loop, &req, path, mode, cb));
 }
 
-ALWAYS_INLINE Error fs_utime(uv_loop_t &loop, uv_fs_t &req, const char *path, f64 atime, f64 mtime, uv_fs_cb cb) noexcept
-    pre(path != nullptr) {
+ALWAYS_INLINE Error fs_utime(uv_loop_t &loop, uv_fs_t &req, const char *path, f64 atime, f64 mtime, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_utime(&loop, &req, path, atime, mtime, cb));
 }
 
@@ -519,26 +590,30 @@ ALWAYS_INLINE Error fs_futime(uv_loop_t &loop, uv_fs_t &req, uv_file file, f64 a
     return status_to_error(::uv_fs_futime(&loop, &req, file, atime, mtime, cb));
 }
 
-ALWAYS_INLINE Error fs_lutime(uv_loop_t &loop, uv_fs_t &req, const char *path, f64 atime, f64 mtime, uv_fs_cb cb) noexcept
-    pre(path != nullptr) {
+ALWAYS_INLINE Error fs_lutime(uv_loop_t &loop, uv_fs_t &req, const char *path, f64 atime, f64 mtime, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_lutime(&loop, &req, path, atime, mtime, cb));
 }
 
-ALWAYS_INLINE Error fs_link(uv_loop_t &loop, uv_fs_t &req, const char *path, const char *new_path, uv_fs_cb cb) noexcept
-    pre(path != nullptr) pre(new_path != nullptr) {
+ALWAYS_INLINE Error fs_link(uv_loop_t &loop, uv_fs_t &req, const char *path, const char *new_path, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
+    LIGHTER_ASSERT(new_path != nullptr);
     return status_to_error(::uv_fs_link(&loop, &req, path, new_path, cb));
 }
 
-ALWAYS_INLINE Error fs_symlink(uv_loop_t &loop, uv_fs_t &req, const char *path, const char *new_path, i32 flags, uv_fs_cb cb) noexcept
-    pre(path != nullptr) pre(new_path != nullptr) {
+ALWAYS_INLINE Error fs_symlink(uv_loop_t &loop, uv_fs_t &req, const char *path, const char *new_path, i32 flags, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
+    LIGHTER_ASSERT(new_path != nullptr);
     return status_to_error(::uv_fs_symlink(&loop, &req, path, new_path, flags, cb));
 }
 
-ALWAYS_INLINE Error fs_readlink(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_fs_cb cb) noexcept pre(path != nullptr) {
+ALWAYS_INLINE Error fs_readlink(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_readlink(&loop, &req, path, cb));
 }
 
-ALWAYS_INLINE Error fs_realpath(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_fs_cb cb) noexcept pre(path != nullptr) {
+ALWAYS_INLINE Error fs_realpath(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_realpath(&loop, &req, path, cb));
 }
 
@@ -546,8 +621,8 @@ ALWAYS_INLINE Error fs_fchmod(uv_loop_t &loop, uv_fs_t &req, uv_file file, i32 m
     return status_to_error(::uv_fs_fchmod(&loop, &req, file, mode, cb));
 }
 
-ALWAYS_INLINE Error fs_chown(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_uid_t uid, uv_gid_t gid, uv_fs_cb cb) noexcept
-    pre(path != nullptr) {
+ALWAYS_INLINE Error fs_chown(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_uid_t uid, uv_gid_t gid, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_chown(&loop, &req, path, uid, gid, cb));
 }
 
@@ -555,17 +630,18 @@ ALWAYS_INLINE Error fs_fchown(uv_loop_t &loop, uv_fs_t &req, uv_file file, uv_ui
     return status_to_error(::uv_fs_fchown(&loop, &req, file, uid, gid, cb));
 }
 
-ALWAYS_INLINE Error fs_lchown(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_uid_t uid, uv_gid_t gid, uv_fs_cb cb) noexcept
-    pre(path != nullptr) {
+ALWAYS_INLINE Error fs_lchown(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_uid_t uid, uv_gid_t gid, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_lchown(&loop, &req, path, uid, gid, cb));
 }
 
-ALWAYS_INLINE Error fs_statfs(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_fs_cb cb) noexcept pre(path != nullptr) {
+ALWAYS_INLINE Error fs_statfs(uv_loop_t &loop, uv_fs_t &req, const char *path, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_statfs(&loop, &req, path, cb));
 }
 
-ALWAYS_INLINE Error fs_open(uv_loop_t &loop, uv_fs_t &req, const char *path, i32 flags, i32 mode, uv_fs_cb cb) noexcept
-    pre(path != nullptr) {
+ALWAYS_INLINE Error fs_open(uv_loop_t &loop, uv_fs_t &req, const char *path, i32 flags, i32 mode, uv_fs_cb cb) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return status_to_error(::uv_fs_open(&loop, &req, path, flags, mode, cb));
 }
 
@@ -595,15 +671,22 @@ ALWAYS_INLINE void free_cpu_info(uv_cpu_info_t *infos, i32 count) noexcept { ::u
 
 ALWAYS_INLINE Error os_uname(uv_utsname_t &buf) noexcept { return status_to_error(::uv_os_uname(&buf)); }
 
-ALWAYS_INLINE Error os_gethostname(char *buf, usize &size) noexcept pre(buf != nullptr) {
+ALWAYS_INLINE Error os_gethostname(char *buf, usize &size) noexcept {
+    LIGHTER_ASSERT(buf != nullptr);
     return status_to_error(::uv_os_gethostname(buf, &size));
 }
 
 ALWAYS_INLINE Error uptime(f64 &value) noexcept { return status_to_error(::uv_uptime(&value)); }
 
-ALWAYS_INLINE Error os_homedir(char *buf, usize &size) noexcept pre(buf != nullptr) { return status_to_error(::uv_os_homedir(buf, &size)); }
+ALWAYS_INLINE Error os_homedir(char *buf, usize &size) noexcept {
+    LIGHTER_ASSERT(buf != nullptr);
+    return status_to_error(::uv_os_homedir(buf, &size));
+}
 
-ALWAYS_INLINE Error os_tmpdir(char *buf, usize &size) noexcept pre(buf != nullptr) { return status_to_error(::uv_os_tmpdir(buf, &size)); }
+ALWAYS_INLINE Error os_tmpdir(char *buf, usize &size) noexcept {
+    LIGHTER_ASSERT(buf != nullptr);
+    return status_to_error(::uv_os_tmpdir(buf, &size));
+}
 
 ALWAYS_INLINE Error os_getpriority(uv_pid_t pid, i32 &priority) noexcept { return status_to_error(::uv_os_getpriority(pid, &priority)); }
 
@@ -623,7 +706,8 @@ ALWAYS_INLINE u32 available_parallelism() noexcept { return ::uv_available_paral
 
 // --- Synchronous fs wrappers (no Event loop needed) ---
 
-ALWAYS_INLINE i32 fs_open_sync(uv_fs_t &req, const char *path, i32 flags, i32 mode) noexcept pre(path != nullptr) {
+ALWAYS_INLINE i32 fs_open_sync(uv_fs_t &req, const char *path, i32 flags, i32 mode) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return ::uv_fs_open(nullptr, &req, path, flags, mode, nullptr);
 }
 
@@ -637,11 +721,13 @@ ALWAYS_INLINE i32 fs_write_sync(uv_fs_t &req, uv_file file, const uv_buf_t bufs[
 
 ALWAYS_INLINE i32 fs_close_sync(uv_fs_t &req, uv_file file) noexcept { return ::uv_fs_close(nullptr, &req, file, nullptr); }
 
-ALWAYS_INLINE i32 fs_unlink_sync(uv_fs_t &req, const char *path) noexcept pre(path != nullptr) {
+ALWAYS_INLINE i32 fs_unlink_sync(uv_fs_t &req, const char *path) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return ::uv_fs_unlink(nullptr, &req, path, nullptr);
 }
 
-ALWAYS_INLINE i32 fs_rmdir_sync(uv_fs_t &req, const char *path) noexcept pre(path != nullptr) {
+ALWAYS_INLINE i32 fs_rmdir_sync(uv_fs_t &req, const char *path) noexcept {
+    LIGHTER_ASSERT(path != nullptr);
     return ::uv_fs_rmdir(nullptr, &req, path, nullptr);
 }
 

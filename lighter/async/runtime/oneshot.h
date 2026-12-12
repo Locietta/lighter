@@ -1,10 +1,10 @@
 #pragma once
 
-#include <contracts>
 #include <memory>
 #include <optional>
 #include <utility>
 
+#include <lighter/utils/panic.h>
 #include <lighter/async/io/loop.h>
 #include <lighter/async/runtime/sync.h>
 #include <lighter/async/runtime/task.h>
@@ -52,7 +52,8 @@ struct Oneshot {
         ~Sender() { abandon(); }
 
         /// Delivers the value on the loop thread. Thread-safe; consumes the Sender.
-        void send(T value) && pre(state != nullptr) {
+        void send(T value) && {
+            LIGHTER_ASSERT(state != nullptr);
             relay.send([state = std::move(state), value = std::move(value)]() mutable {
                 state->value = std::move(value);
                 state->ready.set();
@@ -80,7 +81,8 @@ struct Oneshot {
     explicit Oneshot(EventLoop &loop = EventLoop::current()) : state(std::make_shared<State>()), loop(&loop) {}
 
     /// The producing end. Loop thread only; call it at most once.
-    Sender sender() pre(!handed_out) {
+    Sender sender() {
+        LIGHTER_ASSERT(!handed_out);
         handed_out = true;
         return Sender(state, loop->create_relay());
     }

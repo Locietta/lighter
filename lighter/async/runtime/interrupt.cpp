@@ -1,12 +1,12 @@
 #include "interrupt.h"
 
 #include <algorithm>
-#include <contracts>
 #include <deque>
 #include <utility>
 #include <vector>
 
 #include <lighter/types.hpp>
+#include <lighter/utils/panic.h>
 #include <lighter/async/io/loop.h>
 #include <lighter/async/io/control.h>
 #include <lighter/async/runtime/sync.h>
@@ -162,7 +162,10 @@ Result<InterruptSource> InterruptSource::create(std::initializer_list<ControlEve
                   std::span<const ControlEventKind>(observed.begin(), observed.size()), loop);
 }
 
-CancellationToken InterruptSource::token() const noexcept { return self->source.token(); }
+CancellationToken InterruptSource::token() const noexcept {
+    LIGHTER_ASSERT(self != nullptr);
+    return self->source.token();
+}
 
 Task<ControlEventKind, Error> InterruptSource::next() {
     if (!self) {

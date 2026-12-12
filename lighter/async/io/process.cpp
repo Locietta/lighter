@@ -1,7 +1,6 @@
 #include "process.h"
 
 #include <cerrno>
-#include <contracts>
 #include <csignal>
 #include <tuple>
 
@@ -10,6 +9,7 @@
 #endif
 
 #include <lighter/types.hpp>
+#include <lighter/utils/panic.h>
 #include <lighter/async/io/awaiter.h>
 #include <lighter/async/io/loop.h>
 #include <lighter/async/vocab/error.h>
@@ -270,7 +270,7 @@ Result<Process::SpawnResult> Process::spawn(const Options &opts, EventLoop &loop
     uv_process_options_t uv_opts{};
     uv_opts.exit_cb = +[](uv_process_t *handle, i64 exit_status, i32 term_signal) {
         auto *self = static_cast<Process::Self *>(handle->data);
-        contract_assert(self != nullptr);
+        LIGHTER_ASSERT(self != nullptr);
 
         ProcessAwait::notify(*self, Process::ExitStatus{exit_status, term_signal});
     };

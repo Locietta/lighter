@@ -1,7 +1,6 @@
 #include "fs.h"
 
 #include <concepts>
-#include <contracts>
 #include <utility>
 
 #include <lighter/types.hpp>
@@ -108,7 +107,7 @@ static Task<Result, Error> run_fs(Submit submit, Populate populate, [[maybe_unus
 
     auto after_cb = [](uv_fs_t *req) {
         auto *h = static_cast<Op *>(req->data);
-        contract_assert(h != nullptr);
+        LIGHTER_ASSERT(h != nullptr);
 
         h->mark_cancelled_if(req->result);
 
@@ -215,14 +214,14 @@ static fs::FileStats to_file_stats(const uv_stat_t &s) {
 // ============================================================================
 
 fs::DirHandle::DirHandle(DirHandle &&other) noexcept : dir(other.dir) {
-    contract_assert(!other.reading);
+    LIGHTER_ASSERT(!other.reading);
     other.dir = nullptr;
 }
 
 fs::DirHandle &fs::DirHandle::operator=(DirHandle &&other) noexcept {
     if (this == &other) return *this;
     lighter::check(!valid(), "cannot overwrite an open directory handle");
-    contract_assert(!other.reading);
+    LIGHTER_ASSERT(!other.reading);
     dir = std::exchange(other.dir, nullptr);
     return *this;
 }
@@ -230,7 +229,7 @@ fs::DirHandle &fs::DirHandle::operator=(DirHandle &&other) noexcept {
 fs::DirHandle::~DirHandle() {
     // An in-flight readdir() borrows this handle; destroying it first is a
     // lifetime bug in the caller.
-    contract_assert(!reading);
+    LIGHTER_ASSERT(!reading);
     discard_dir_handle(static_cast<uv_dir_t *>(dir));
 }
 

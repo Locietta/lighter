@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include <lighter/async/detail/libuv_helper.h>
 #include <lighter/async/detail/native_event_queue.h>
 
 #ifdef _WIN32
@@ -43,7 +44,7 @@ struct ControlEventSource::Self {
     Relay relay;
     u32 watched = 0;
     isize registry_slot = -1;
-    std::thread worker;
+    uv::WorkerThread worker;
 
 #ifdef _WIN32
     HANDLE ready = nullptr;
@@ -452,7 +453,9 @@ Result<ControlEventSource> ControlEventSource::create(std::span<const ControlEve
         return outcome_error(err);
     }
 
-    self->worker = std::thread(run_worker, self.get());
+    if (auto err = self->worker.start<run_worker>(self.get())) {
+        return outcome_error(err);
+    }
     return ControlEventSource(std::move(self));
 }
 
@@ -502,9 +505,7 @@ void ControlEventSource::Self::shutdown() noexcept {
     }
 #endif
 
-    if (worker.joinable()) {
-        worker.join();
-    }
+    worker.join();
 
 #ifdef _WIN32
     if (ready) {

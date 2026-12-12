@@ -1,12 +1,12 @@
 #include "udp.h"
 
-#include <contracts>
 #include <limits>
 #include <optional>
 #include <span>
 #include <utility>
 
 #include <lighter/types.hpp>
+#include <lighter/utils/panic.h>
 #include <lighter/async/io/awaiter.h>
 #include <lighter/async/io/loop.h>
 #include <lighter/async/vocab/error.h>
@@ -145,7 +145,7 @@ struct UdpRecvAwait : uv::AwaitOp<UdpRecvAwait> {
 
     static void on_alloc(uv_handle_t *handle, usize, uv_buf_t *buf) {
         auto *u = static_cast<Udp::Self *>(handle->data);
-        contract_assert(u != nullptr);
+        LIGHTER_ASSERT(u != nullptr);
 
         buf->base = u->buffer.data();
         buf->len = static_cast<decltype(buf->len)>(u->buffer.size());
@@ -153,7 +153,7 @@ struct UdpRecvAwait : uv::AwaitOp<UdpRecvAwait> {
 
     static void on_read(uv_udp_t *handle, isize nread, const uv_buf_t *buf, const struct sockaddr *addr, u32 flags) {
         auto *u = static_cast<Udp::Self *>(handle->data);
-        contract_assert(u != nullptr);
+        LIGHTER_ASSERT(u != nullptr);
 
         // A UV_ECANCELED here is never our own cancel (that disarms the
         // waiter synchronously), so it is reported as an Error.
@@ -171,7 +171,7 @@ struct UdpRecvAwait : uv::AwaitOp<UdpRecvAwait> {
 
         Udp::RecvResult out{};
         if (nread > 0) {
-            contract_assert(buf != nullptr && buf->base != nullptr);
+            LIGHTER_ASSERT(buf != nullptr && buf->base != nullptr);
             out.data.assign(buf->base, buf->base + static_cast<usize>(nread));
         }
         out.flags = to_udp_recv_flags(flags);
@@ -247,9 +247,9 @@ struct UdpSendAwait : uv::AwaitOp<UdpSendAwait> {
 
     static void on_send(uv_udp_send_t *req, i32 status) {
         auto *handle = static_cast<uv_udp_t *>(req->handle);
-        contract_assert(handle != nullptr);
+        LIGHTER_ASSERT(handle != nullptr);
         auto *u = static_cast<Udp::Self *>(handle->data);
-        contract_assert(u != nullptr);
+        LIGHTER_ASSERT(u != nullptr);
 
         u->send_inflight = false;
 

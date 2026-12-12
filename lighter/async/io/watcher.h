@@ -3,6 +3,7 @@
 #include <chrono>
 
 #include <lighter/types.hpp>
+#include <lighter/utils/panic.h>
 #include <lighter/async/runtime/task.h>
 #include <lighter/async/vocab/error.h>
 #include <lighter/async/vocab/owned.h>
@@ -27,7 +28,7 @@ struct Timer {
 
     static Timer create(EventLoop &loop = EventLoop::current());
 
-    void start(std::chrono::milliseconds timeout, std::chrono::milliseconds repeat = {}) pre(timeout.count() >= 0 && repeat.count() >= 0);
+    void start(std::chrono::milliseconds timeout, std::chrono::milliseconds repeat = {});
 
     void stop();
 
@@ -136,9 +137,12 @@ private:
     UniqueHandle<Self> self;
 };
 
-Task<> sleep(std::chrono::milliseconds timeout, EventLoop &loop = EventLoop::current()) pre(timeout.count() >= 0);
+Task<> sleep(std::chrono::milliseconds timeout, EventLoop &loop = EventLoop::current());
 
-inline Task<> sleep(i32 ms, EventLoop &loop = EventLoop::current()) pre(ms >= 0) { return sleep(std::chrono::milliseconds{ms}, loop); }
+inline Task<> sleep(i32 ms, EventLoop &loop = EventLoop::current()) {
+    LIGHTER_ASSERT(ms >= 0);
+    return sleep(std::chrono::milliseconds{ms}, loop);
+}
 
 /// Awaitable returned by yield(): suspends and resumes no earlier than the
 /// next Event-loop iteration, strictly after every callback, deferred resume

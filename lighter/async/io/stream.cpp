@@ -1,12 +1,12 @@
 #include "stream.h"
 
 #include <algorithm>
-#include <contracts>
 #include <limits>
 #include <utility>
 #include <vector>
 
 #include <lighter/types.hpp>
+#include <lighter/utils/panic.h>
 #include <lighter/async/io/awaiter.h>
 
 namespace lighter {
@@ -71,7 +71,7 @@ struct StreamReadAwait : uv::AwaitOp<StreamReadAwait> {
 
     static void on_alloc(uv_handle_t *handle, usize, uv_buf_t *buf) {
         auto s = static_cast<Stream::Self *>(handle->data);
-        contract_assert(s != nullptr);
+        LIGHTER_ASSERT(s != nullptr);
 
         auto [dst, writable] = s->buffer.get_write_ptr();
         buf->base = dst;
@@ -86,7 +86,7 @@ struct StreamReadAwait : uv::AwaitOp<StreamReadAwait> {
     // When nread=0, it means no data was read but the Stream is still alive (e.g., EAGAIN).
     static void on_read(uv_stream_t *stream, isize nread, const uv_buf_t *) {
         auto s = static_cast<Stream::Self *>(stream->data);
-        contract_assert(s != nullptr);
+        LIGHTER_ASSERT(s != nullptr);
         if (auto err = uv::status_to_error(nread)) {
             uv::read_stop(*stream);
             s->active_read_mode = Stream::Self::ReadMode::NONE;
@@ -163,7 +163,7 @@ struct StreamReadSomeAwait : uv::AwaitOp<StreamReadSomeAwait> {
 
     static void on_alloc(uv_handle_t *handle, usize, uv_buf_t *buf) {
         auto s = static_cast<Stream::Self *>(handle->data);
-        contract_assert(s != nullptr);
+        LIGHTER_ASSERT(s != nullptr);
 
         // stop() calls uv_read_stop then disarm(), but libuv may still invoke
         // a queued on_alloc callback after the stop. Tolerate waiter == nullptr
@@ -184,7 +184,7 @@ struct StreamReadSomeAwait : uv::AwaitOp<StreamReadSomeAwait> {
     // When nread=0, it means no data was read but the Stream is still alive (e.g., EAGAIN).
     static void on_read(uv_stream_t *stream, isize nread, const uv_buf_t *) {
         auto s = static_cast<Stream::Self *>(stream->data);
-        contract_assert(s != nullptr);
+        LIGHTER_ASSERT(s != nullptr);
 
         latch_read_error(*s, nread);
 
@@ -281,8 +281,8 @@ struct StreamWriteAwait : uv::AwaitOp<StreamWriteAwait> {
 
     static void on_write(uv_write_t *req, i32 status) {
         auto *aw = static_cast<StreamWriteAwait *>(req->data);
-        contract_assert(aw != nullptr);
-        contract_assert(aw->self != nullptr);
+        LIGHTER_ASSERT(aw != nullptr);
+        LIGHTER_ASSERT(aw->self != nullptr);
 
         // UV_ECANCELED from a handle closed under the write is an Error. A
         // cancelled write already is CANCELLED: AsyncNode::cancel() marks the
