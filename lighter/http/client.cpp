@@ -1,6 +1,5 @@
 #include "client.h"
 
-#include <contracts>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -9,6 +8,7 @@
 
 #include <lighter/http/bound_client.h>
 #include <lighter/http/runtime.h>
+#include <lighter/utils/panic.h>
 
 namespace lighter::http {
 
@@ -25,9 +25,9 @@ std::shared_ptr<detail::SharedResources> require_shared_resources() {
 
 std::mutex &share_lock(curl_lock_data data, void *userptr) {
     auto *resources = static_cast<detail::SharedResources *>(userptr);
-    contract_assert(resources != nullptr);
+    LIGHTER_ASSERT(resources != nullptr);
     const auto index = static_cast<usize>(data);
-    contract_assert(index < resources->locks.size());
+    LIGHTER_ASSERT(index < resources->locks.size());
     return resources->locks[index];
 }
 

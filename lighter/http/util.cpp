@@ -3,8 +3,6 @@
 #include <cctype>
 #include <string>
 
-#include <glaze/base64/base64.hpp>
-
 #include <lighter/types.hpp>
 
 namespace lighter::http::detail {
@@ -101,6 +99,25 @@ std::string encode_pairs(const std::vector<QueryParam> &pairs) {
     return out;
 }
 
-std::string base64_encode(std::string_view text) { return glz::write_base64(text); }
+std::string base64_encode(std::string_view text) {
+    constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((text.size() + 2) / 3 * 4);
+    u32 pending = 0;
+    unsigned bits = 0;
+    for (unsigned char byte : text) {
+        pending = (pending << 8) | byte;
+        bits += 8;
+        while (bits >= 6) {
+            bits -= 6;
+            out.push_back(alphabet[(pending >> bits) & 63]);
+        }
+    }
+    if (bits != 0) {
+        out.push_back(alphabet[(pending << (6 - bits)) & 63]);
+        out.append(4 - out.size() % 4, '=');
+    }
+    return out;
+}
 
 } // namespace lighter::http::detail

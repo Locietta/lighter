@@ -20,13 +20,18 @@ curl_option_hook make_curl_option(CURLoption option, T &&value) {
     using stored_t = std::decay_t<T>;
     static_assert(std::is_copy_constructible_v<stored_t>, "native curl option values must be copy constructible");
 
-    if constexpr (std::same_as<stored_t, std::string>) {
-        return [option, value = std::move(value)](CURL *easy) -> curl::EasyError { return curl::setopt(easy, option, value.c_str()); };
-    } else if constexpr (std::same_as<stored_t, std::string_view>) {
-        std::string owned(value);
-        return [option, owned = std::move(owned)](CURL *easy) -> curl::EasyError { return curl::setopt(easy, option, owned.c_str()); };
+    if constexpr (std::same_as<stored_t, std::string_view>) {
+        return make_curl_option(option, std::string(value));
     } else {
-        return [option, value = std::forward<T>(value)](CURL *easy) -> curl::EasyError { return curl::setopt(easy, option, value); };
+        auto apply = [option, value = std::forward<T>(value)](CURL *easy) {
+            if constexpr (std::same_as<stored_t, std::string>) {
+                return curl::setopt(easy, option, value.c_str());
+            } else {
+                return curl::setopt(easy, option, value);
+            }
+        };
+        static_assert(std::is_invocable_r_v<curl::EasyError, const decltype(apply) &, CURL *>);
+        return apply;
     }
 }
 

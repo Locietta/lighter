@@ -1,8 +1,6 @@
 #pragma once
 
 #include <chrono>
-#include <contracts>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -10,6 +8,7 @@
 #include <vector>
 
 #include <lighter/types.hpp>
+#include <lighter/utils/function.h>
 #include <lighter/async/io/loop.h>
 #include <lighter/async/runtime/task.h>
 #include <lighter/async/vocab/error.h>
@@ -67,7 +66,7 @@ struct ServerOptions {
 };
 
 /// Called once per request.
-using Handler = std::move_only_function<Task<ServerResponse>(ServerRequest)>;
+using Handler = UniqueFn<Task<ServerResponse>(ServerRequest)>;
 
 /// HTTP/1.1 server on the Event loop: keep-alive, Content-Length and chunked
 /// request bodies, Expect: 100-continue. Each response is sent whole with a
@@ -95,7 +94,7 @@ struct Server {
 
     /// Accepts and serves connections until stop() or cancellation, then
     /// returns once every connection has closed. Fails only when accepting does.
-    Task<void, lighter::Error> serve(Handler handler) pre(self != nullptr);
+    Task<void, lighter::Error> serve(Handler handler);
 
     /// Graceful shutdown; safe to call before, during or after serve().
     void stop();

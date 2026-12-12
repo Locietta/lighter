@@ -1,10 +1,11 @@
 #pragma once
 
-#include <contracts>
 #include <string_view>
 #include <utility>
 
 #include <curl/curl.h>
+
+#include <lighter/utils/panic.h>
 
 namespace lighter::curl {
 
@@ -72,51 +73,65 @@ inline void slist_free_all(curl_slist *list) noexcept {
 }
 
 template <typename T>
-inline EasyError setopt(CURL *handle, CURLoption option, T value) noexcept pre(handle != nullptr) {
+inline EasyError setopt(CURL *handle, CURLoption option, T value) noexcept {
+    LIGHTER_ASSERT(handle != nullptr);
     return static_cast<EasyError>(::curl_easy_setopt(handle, option, value));
 }
 
 template <typename T>
-inline EasyError getinfo(CURL *handle, CURLINFO info, T value) noexcept pre(handle != nullptr) {
+inline EasyError getinfo(CURL *handle, CURLINFO info, T value) noexcept {
+    LIGHTER_ASSERT(handle != nullptr);
     return static_cast<EasyError>(::curl_easy_getinfo(handle, info, value));
 }
 
-inline EasyError easy_pause(CURL *handle, int bitmask) noexcept pre(handle != nullptr) {
+inline EasyError easy_pause(CURL *handle, int bitmask) noexcept {
+    LIGHTER_ASSERT(handle != nullptr);
     return static_cast<EasyError>(::curl_easy_pause(handle, bitmask));
 }
 
 template <typename T>
-inline MultiError multi_setopt(CURLM *handle, CURLMoption option, T value) noexcept pre(handle != nullptr) {
+inline MultiError multi_setopt(CURLM *handle, CURLMoption option, T value) noexcept {
+    LIGHTER_ASSERT(handle != nullptr);
     return static_cast<MultiError>(::curl_multi_setopt(handle, option, value));
 }
 
 template <typename T>
-inline ShareError share_setopt(CURLSH *handle, CURLSHoption option, T value) noexcept pre(handle != nullptr) {
+inline ShareError share_setopt(CURLSH *handle, CURLSHoption option, T value) noexcept {
+    LIGHTER_ASSERT(handle != nullptr);
     return static_cast<ShareError>(::curl_share_setopt(handle, option, value));
 }
 
-inline MultiError multi_add_handle(CURLM *multi, CURL *easy) noexcept pre(multi != nullptr) pre(easy != nullptr) {
+inline MultiError multi_add_handle(CURLM *multi, CURL *easy) noexcept {
+    LIGHTER_ASSERT(multi != nullptr);
+    LIGHTER_ASSERT(easy != nullptr);
     return static_cast<MultiError>(::curl_multi_add_handle(multi, easy));
 }
 
-inline MultiError multi_remove_handle(CURLM *multi, CURL *easy) noexcept pre(multi != nullptr) pre(easy != nullptr) {
+inline MultiError multi_remove_handle(CURLM *multi, CURL *easy) noexcept {
+    LIGHTER_ASSERT(multi != nullptr);
+    LIGHTER_ASSERT(easy != nullptr);
     return static_cast<MultiError>(::curl_multi_remove_handle(multi, easy));
 }
 
-inline MultiError multi_assign(CURLM *multi, curl_socket_t socket, void *ptr) noexcept pre(multi != nullptr) {
+inline MultiError multi_assign(CURLM *multi, curl_socket_t socket, void *ptr) noexcept {
+    LIGHTER_ASSERT(multi != nullptr);
     return static_cast<MultiError>(::curl_multi_assign(multi, socket, ptr));
 }
 
-inline MultiError multi_socket_action(CURLM *multi, curl_socket_t socket, int events, int *running_handles) noexcept pre(multi != nullptr)
-    pre(running_handles != nullptr) {
+inline MultiError multi_socket_action(CURLM *multi, curl_socket_t socket, int events, int *running_handles) noexcept {
+    LIGHTER_ASSERT(multi != nullptr);
+    LIGHTER_ASSERT(running_handles != nullptr);
     return static_cast<MultiError>(::curl_multi_socket_action(multi, socket, events, running_handles));
 }
 
-inline CURLMsg *multi_info_read(CURLM *multi, int *msgs_in_queue) noexcept pre(multi != nullptr) pre(msgs_in_queue != nullptr) {
+inline CURLMsg *multi_info_read(CURLM *multi, int *msgs_in_queue) noexcept {
+    LIGHTER_ASSERT(multi != nullptr);
+    LIGHTER_ASSERT(msgs_in_queue != nullptr);
     return ::curl_multi_info_read(multi, msgs_in_queue);
 }
 
-inline curl_slist *slist_append(curl_slist *list, const char *text) noexcept pre(text != nullptr) {
+inline curl_slist *slist_append(curl_slist *list, const char *text) noexcept {
+    LIGHTER_ASSERT(text != nullptr);
     return ::curl_slist_append(list, text);
 }
 

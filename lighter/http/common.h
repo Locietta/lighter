@@ -51,7 +51,12 @@ struct QueryParam {
     std::string value;
 };
 
+// Copying a Client or Request copies its native option values as well.
+#if defined(__cpp_lib_copyable_function)
 using curl_option_hook = std::copyable_function<curl::EasyError(CURL *) const>;
+#else
+using curl_option_hook = std::function<curl::EasyError(CURL *)>;
+#endif
 
 struct Proxy {
     std::string url;

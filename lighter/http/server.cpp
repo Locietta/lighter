@@ -9,6 +9,7 @@
 #include <llhttp.h>
 
 #include <lighter/utils/config.h>
+#include <lighter/utils/panic.h>
 #include <lighter/async/io/stream.h>
 #include <lighter/async/runtime/task_group.h>
 #include <lighter/async/runtime/timeout.h>
@@ -432,6 +433,7 @@ Result<Server> Server::listen(std::string_view host, i32 port, ServerOptions opt
 i32 Server::port() const noexcept { return self ? self->port : 0; }
 
 Task<void, lighter::Error> Server::serve(Handler handler) {
+    LIGHTER_ASSERT(self != nullptr);
     auto &server = *self;
     TaskGroup<lighter::Error> group(*server.loop);
     group.spawn(accept_connections(server, group, handler));

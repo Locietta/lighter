@@ -1,11 +1,11 @@
 #include "inflight_request.h"
 
-#include <contracts>
 #include <limits>
 #include <string_view>
 #include <utility>
 
 #include <lighter/http/util.h>
+#include <lighter/utils/panic.h>
 
 namespace lighter::http {
 
@@ -117,7 +117,7 @@ void InflightRequest::enable_streaming() {
 
 usize InflightRequest::on_write(char *data, usize size, usize count, void *userdata) {
     auto *self = static_cast<InflightRequest *>(userdata);
-    contract_assert(self != nullptr);
+    LIGHTER_ASSERT(self != nullptr);
 
     const auto bytes = size * count;
 
@@ -144,7 +144,7 @@ usize InflightRequest::on_write(char *data, usize size, usize count, void *userd
 
 usize InflightRequest::on_header(char *data, usize size, usize count, void *userdata) {
     auto *self = static_cast<InflightRequest *>(userdata);
-    contract_assert(self != nullptr);
+    LIGHTER_ASSERT(self != nullptr);
 
     const auto bytes = size * count;
     std::string_view line(data, bytes);
