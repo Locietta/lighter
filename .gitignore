@@ -14,3 +14,7 @@ __pycache__/
 
 # clangd compile database (xmake project -k compile_commands)
 compile_commands.json
+
+# Bazel local settings and convenience links
+/user.bazelrc
+/bazel-*

@@ -1,28 +1,31 @@
 # Compiler workarounds
 
-Last checked on 2026-09-05 with conda-forge GCC 16.2.0 build 4 on Windows
-(`x86_64-w64-mingw32`) and Linux (`x86_64-conda-linux-gnu`).
+## Runtime headers
 
-## Outcome accessor return types
+The xclang build uses C++23 with libc++. Keep the Loia module imports in
+the shared vocabulary headers so the GCC build can use its own equivalents.
+The libcurl option hook uses `std::function` when the standard library lacks
+`std::copyable_function`. Its targets must be const-invocable and own any
+string data needed after copying a request.
 
-`lighter/async/vocab/outcome.h` uses explicit dependent `member_ref_t<I, Self>`
-return types for accessors with preconditions. Using `decltype(auto)` with an
-enforced contract on an explicit-object member function causes an ICE in
-`check_noexcept_r` at `cp/except.cc:1095`.
+The C++23 runtime aggregates error and cancellation types using partial
+specialization. Preserve first-seen ordering because the resulting variant
+indices are observable. The task-group tests cover aliases, void channels,
+repeated types and range combinators.
 
-To recheck, restore `decltype(auto)` on the three accessors and compile
-`lighter/tests/test-outcome/main.cpp`, which checks their cv/ref return types.
+## Assertions and diagnostics
 
-## HybridVector counted-range contracts
+The shared headers use `LIGHTER_ASSERT`. The xmake development profile
+explicitly enables these checks because it defines `NDEBUG`. On GCC the
+panic handler also handles contract violations in consumer code. Guard the
+handler with `__cpp_contracts` and stack trace support with the standard
+library feature macro. Terminal restoration must still run when the
+standard library has no stack trace support.
 
-`lighter/utils/small_vector.h` checks `first != nullptr || count == 0` inside
-both `counted_range` overloads with `contract_assert`. Expressing this as a
-precondition causes an ICE in `fold_convert_loc` at `fold-const.cc:2800`, during
-the GIMPLE `dom` pass, after inlining into non-trivial element insertion paths.
+## Relocation
 
-To recheck, replace each body assertion with `pre(first != nullptr || count == 0)`
-and compile `lighter/tests/test-relocation/main.cpp`.
-
-Both failures reproduce on Windows and Linux at `-O2` and `-O3` with
-`-fcontract-evaluation-semantic=enforce`. Recheck with contracts enforced;
-release builds use `ignore`, which hides both failures.
+GCC uses the annotated reflection-based relocation trait. The Loia build
+uses `loia::TriviallyRelocatable`. For pointer copies between distinct
+complete types, use the standard-layout derived-to-base check in
+`lighter/utils/memory.h` because xclang's libc++ lacks
+`std::is_pointer_interconvertible_base_of_v`.

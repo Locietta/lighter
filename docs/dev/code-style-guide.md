@@ -87,11 +87,12 @@ This way we can keep the main structs in our codebase as plain non virtual struc
 
 ## Callable Wrappers
 
-Use the standard callable wrappers according to ownership:
-
-- Use `std::copyable_function` for owning callbacks that are copied.
-- Use `std::move_only_function` for owning callbacks that are transferred or may capture move-only state.
-- Use `std::function_ref` only for synchronous, non-storing callback parameters whose target is guaranteed to outlive the call.
+In shared code, include `lighter/utils/function.h`. Use `FnRef` for
+synchronous calls where the caller retains ownership and `UniqueFn` to store
+or transfer a callback. The Bazel build uses Loia's implementations and the
+GCC build uses the corresponding standard types. Copyable callbacks need
+explicit copy semantics. For example, copying an HTTP request must preserve
+its native option values after the original is destroyed.
 
 ## Basic Types
 
@@ -99,26 +100,26 @@ Use the short convenience types defined in `lighter/types.hpp`; for example, the
 
 These types are directly available inside the `lighter` namespace. In another namespace, `using namespace lighter::types;` is generally recommended.
 
-## Assertions, Contracts and Panic
+## Assertions and Panic
 
-Do not use `<cassert>` or `assert()`. Use C++26 contracts for programmer obligations and internal invariants:
+Use `LIGHTER_ASSERT(predicate)` for programmer obligations and internal
+invariants, including preconditions at the beginning of a function. Keep
+predicates free of side effects. Release builds may skip them entirely.
 
-- Use `pre` and `post` for interface-level preconditions and postconditions. Place them on the first declaration, normally in the public header, and do not repeat them on an out-of-line definition.
-- Use `contract_assert` for internal invariants at a particular point in an implementation.
-
-Production builds use `-fcontract-evaluation-semantic=ignore`, while development and test builds use `enforce`. Consequently, correctness in production must not depend on a contract predicate being evaluated.
-
-Use `lighter::check(condition, message)` for conditional failures that must remain checked in production. Use `lighter::panic(message)` for unconditional fatal paths. Prefer `lighter::check` over an `if` statement whose only purpose is to call `lighter::panic`.
+Use `lighter::check(condition, message)` for checks that must run in production
+and `lighter::panic(message)` for unconditional fatal paths.
 
 ## Error Handling
 
-Generally we will have 3 kinds of failures in our codebase:
+Shared runtime and client code must build with exceptions and RTTI disabled.
+Return recoverable failures through the task's typed error channel or an
+`Outcome`. Keep cancellation separate from an error. Propagate failures to
+the caller that can act on them, including across coroutine boundaries with
+`.or_fail()`. Synchronous operations without cancellation can use
+`std::expected`. Reserve panic for unrecoverable failures.
 
-- **Expected failures**. These are failures that are expected to happen and should be handled by the caller. For example, a file not found error when trying to open a file. These failures should be returned as `lighter::Outcome` (or `std::expected` if cancellation is not needed).
-- **Rare failures whose only sensible handler is a distant recovery boundary**. These are failures that hardly happen and cannot be handled by the immediate caller. These should be thrown as runtime exceptions.
-- **Fatal failures**. These are the failures that can't be handled meaningfully anywhere in the codebase. For example, an OOM error. These should `panic` .
-
-Distinguish these 3 kinds of failures by asking who can act on the failure. If the immediate caller can act on it, return `lighter::Outcome`. If only a distant recovery boundary can act on it, throw an exception. If no one can act on it, `panic`.
+The GCC build also supports propagation of exceptions thrown by consumers.
+Guard exception-specific code and tests with `LIGHTER_ENABLE_EXCEPTIONS`.
 
 ## Synchronization in Tests
 

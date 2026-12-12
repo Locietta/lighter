@@ -1,0 +1,104 @@
+load("@loia//bazel:cc_modules.bzl", "cc_module_library", "cc_module_test")
+
+_COPTS = [
+    "-Wall",
+    "-Wextra",
+    "-Wno-missing-field-initializers",
+]
+
+cc_module_library(
+    name = "async",
+    srcs = glob(["lighter/async/**/*.cpp"]) + [
+        "lighter/encoding/utf8.cpp",
+        "lighter/utils/fs.cpp",
+        "lighter/utils/panic.cpp",
+    ],
+    hdrs = glob(["lighter/async/**/*.h"]) + [
+        "lighter/encoding/utf8.h",
+        "lighter/types.hpp",
+        "lighter/utils/config.h",
+        "lighter/utils/fs.h",
+        "lighter/utils/function.h",
+        "lighter/utils/memory.h",
+        "lighter/utils/panic.h",
+        "lighter/utils/relocation.h",
+        "lighter/utils/small_vector.h",
+        "lighter/utils/type_match.h",
+        "lighter/utils/type_traits.h",
+        "lighter/utils/vector.h",
+    ],
+    copts = _COPTS,
+    defines = [
+        "LIGHTER_USE_LOIA=1",
+        "LIGHTER_ENABLE_EXCEPTIONS=0",
+    ],
+    includes = ["."],
+    linkopts = select({
+        "@platforms//os:windows": [
+            "-lws2_32",
+            "-lpsapi",
+        ],
+        "//conditions:default": [],
+    }),
+    local_defines = select({
+        "@platforms//os:windows": [
+            "WIN32_LEAN_AND_MEAN",
+            "NOMINMAX",
+        ],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [
+        "@lighter_native//:uv",
+        "@loia//:containers_seq",
+        "@loia//:core",
+        "@loia//:mem",
+    ],
+)
+
+cc_module_library(
+    name = "http",
+    srcs = glob(
+        ["lighter/http/*.cpp"],
+        exclude = ["lighter/http/server.cpp"],
+    ),
+    hdrs = glob(
+        ["lighter/http/*.h"],
+        exclude = [
+            "lighter/http/json.h",
+            "lighter/http/server.h",
+        ],
+    ),
+    copts = _COPTS,
+    visibility = ["//visibility:public"],
+    deps = [
+        ":async",
+        "@lighter_native//:curl",
+    ],
+)
+
+[
+    cc_module_test(
+        name = "test-" + name,
+        size = "small",
+        srcs = ["lighter/tests/test-" + name + "/main.cpp"],
+        copts = _COPTS,
+        deps = [":http" if name.startswith("http") or name == "sse" else ":async"],
+    )
+    for name in [
+        "control",
+        "encoding",
+        "fs",
+        "http",
+        "http-stream",
+        "http-text",
+        "oneshot",
+        "outcome",
+        "process",
+        "sse",
+        "task-group",
+        "terminal",
+        "timeout",
+        "timer",
+    ]
+]

@@ -1,0 +1,46 @@
+load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# The Windows import libraries resolve DLLs via the activated Pixi PATH.
+_CC_LIBS = {
+    "uv": "uv.lib",
+    "curl": "libcurl.lib",
+}
+
+[
+    cc_import(
+        name = name + "_import",
+        interface_library = select({
+            "@platforms//os:windows": "lib/" + win_lib,
+            "//conditions:default": None,
+        }),
+        shared_library = select({
+            "@platforms//os:windows": None,
+            "//conditions:default": "lib/lib" + name + ".so",
+        }),
+        system_provided = select({
+            "@platforms//os:windows": True,
+            "//conditions:default": False,
+        }),
+    )
+    for name, win_lib in _CC_LIBS.items()
+]
+
+cc_library(
+    name = "uv",
+    hdrs = glob([
+        "include/uv.h",
+        "include/uv/*.h",
+    ]),
+    defines = ["USING_UV_SHARED=1"],
+    includes = ["include"],
+    deps = [":uv_import"],
+)
+
+cc_library(
+    name = "curl",
+    hdrs = glob(["include/curl/*.h"]),
+    includes = ["include"],
+    deps = [":curl_import"],
+)
