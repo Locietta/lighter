@@ -1,8 +1,7 @@
 #include <chrono>
-#include <cstdio>
 #include <optional>
 #include <span>
-#include <stdexcept>
+#include <cstdio>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -12,21 +11,16 @@
 #include <lighter/http/http.h>
 #include <lighter/http/inflight_request.h>
 #include <lighter/types.hpp>
+#include <lighter/utils/panic.h>
 
 namespace {
 
 using namespace lighter;
 using namespace std::chrono_literals;
 
-void require(bool condition, std::string message) {
-    if (!condition) {
-        throw std::runtime_error(std::move(message));
-    }
-}
-
 Task<> write_all(Tcp &connection, std::string_view text) {
     auto written = co_await connection.write(std::span(text.data(), text.size()));
-    require(static_cast<bool>(written), "test server failed to write");
+    lighter::check(static_cast<bool>(written), "test server failed to write");
 }
 
 /// Accept a connection into `out` and swallow the client's request bytes.
@@ -34,11 +28,11 @@ Task<> write_all(Tcp &connection, std::string_view text) {
 /// acceptor would keep the loop from ever returning.
 Task<> accept_one(Tcp::Acceptor &listener, Tcp &out) {
     auto accepted = co_await listener.accept();
-    require(static_cast<bool>(accepted), "test server failed to accept");
+    lighter::check(static_cast<bool>(accepted), "test server failed to accept");
     listener = {};
     out = std::move(*accepted);
     auto request = co_await out.read();
-    require(static_cast<bool>(request), "test server failed to read the request");
+    lighter::check(static_cast<bool>(request), "test server failed to read the request");
 }
 
 /// EOF or a read error after the peer vanished both count as "disconnected".
@@ -71,19 +65,19 @@ Task<> serve_sse_stream(Tcp::Acceptor listener) {
 Task<> consume_sse_stream(i32 port) {
     http::Client client;
     auto stream_result = co_await client.on().get("http://127.0.0.1:" + std::to_string(port) + "/v1/stream").stream();
-    require(static_cast<bool>(stream_result), stream_result ? std::string() : stream_result.error().message());
+    lighter::check(static_cast<bool>(stream_result), stream_result ? std::string() : stream_result.error().message());
     auto streamed = std::move(*stream_result);
 
     // headers resolved before any body was consumed
-    require(streamed.ok() && streamed.status == 200, "stream() must resolve with the status");
-    require(streamed.header_value("content-type") == std::string_view("text/event-stream"), "stream() must expose response headers");
+    lighter::check(streamed.ok() && streamed.status == 200, "stream() must resolve with the status");
+    lighter::check(streamed.header_value("content-type") == std::string_view("text/event-stream"), "stream() must expose response headers");
 
     http::sse::EventStream events(std::move(streamed));
     std::vector<std::string> kinds;
     std::vector<std::string> payloads;
     while (true) {
         auto next_result = co_await events.next();
-        require(static_cast<bool>(next_result), next_result ? std::string() : next_result.error().message());
+        lighter::check(static_cast<bool>(next_result), next_result ? std::string() : next_result.error().message());
         auto event = std::move(*next_result);
         if (!event) {
             break;
@@ -92,9 +86,9 @@ Task<> consume_sse_stream(i32 port) {
         payloads.push_back(event->data);
     }
 
-    require(kinds == std::vector<std::string>({"delta", "delta", "done"}), "unexpected event sequence");
-    require(payloads == std::vector<std::string>({R"({"text":"Hel"})", R"({"text":"lo"})", "{}"}),
-            "event payloads split across chunks did not reassemble");
+    lighter::check(kinds == std::vector<std::string>({"delta", "delta", "done"}), "unexpected event sequence");
+    lighter::check(payloads == std::vector<std::string>({R"({"text":"Hel"})", R"({"text":"lo"})", "{}"}),
+                   "event payloads split across chunks did not reassemble");
 }
 
 // --- scenario 2: non-2xx branch - check status, drop, transfer aborts -------
@@ -119,11 +113,11 @@ Task<> serve_rate_limited(Tcp::Acceptor listener, bool *observed_disconnect) {
 Task<> consume_rate_limited(i32 port) {
     http::Client client;
     auto stream_result = co_await client.on().get("http://127.0.0.1:" + std::to_string(port) + "/v1/stream").stream();
-    require(static_cast<bool>(stream_result), stream_result ? std::string() : stream_result.error().message());
+    lighter::check(static_cast<bool>(stream_result), stream_result ? std::string() : stream_result.error().message());
     auto streamed = std::move(*stream_result);
 
-    require(streamed.status == 429, "expected the 429 status at header time");
-    require(streamed.header_value("retry-after") == std::string_view("7"), "retry-after header missing");
+    lighter::check(streamed.status == 429, "expected the 429 status at header time");
+    lighter::check(streamed.header_value("retry-after") == std::string_view("7"), "retry-after header missing");
     // just drop it - no drain, no close(); destruction aborts the transfer
 }
 
@@ -146,7 +140,7 @@ Task<> serve_stalling_stream(Tcp::Acceptor listener, bool *observed_disconnect) 
 Task<usize, http::Error> consume_until_cancelled(http::sse::EventStream events, usize *events_seen, Event &first_event) {
     while (true) {
         auto next_result = co_await events.next();
-        require(static_cast<bool>(next_result), next_result ? std::string() : next_result.error().message());
+        lighter::check(static_cast<bool>(next_result), next_result ? std::string() : next_result.error().message());
         auto event = std::move(*next_result);
         if (!event) {
             break;
@@ -160,14 +154,14 @@ Task<usize, http::Error> consume_until_cancelled(http::sse::EventStream events, 
 Task<> consume_with_interrupt(i32 port, CancellationToken token, usize *events_seen, Event &first_event) {
     http::Client client;
     auto stream_result = co_await client.on().get("http://127.0.0.1:" + std::to_string(port) + "/v1/stream").stream();
-    require(static_cast<bool>(stream_result), stream_result ? std::string() : stream_result.error().message());
+    lighter::check(static_cast<bool>(stream_result), stream_result ? std::string() : stream_result.error().message());
     auto streamed = std::move(*stream_result);
-    require(streamed.status == 200, "stalling stream must resolve headers");
+    lighter::check(streamed.status == 200, "stalling stream must resolve headers");
 
     http::sse::EventStream events(std::move(streamed));
     auto outcome = co_await with_token(consume_until_cancelled(std::move(events), events_seen, first_event), token);
 
-    require(outcome.is_cancelled(), "interrupt must surface as cancellation, not error/value");
+    lighter::check(outcome.is_cancelled(), "interrupt must surface as cancellation, not error/value");
     // unwinding consume_until_cancelled destroyed the EventStream -> transfer aborted
 }
 
@@ -192,17 +186,17 @@ Task<> serve_one_then_stall(Tcp::Acceptor listener, bool *observed_disconnect) {
 Task<> consume_with_idle_timeout(i32 port) {
     http::Client client;
     auto stream_result = co_await client.on().get("http://127.0.0.1:" + std::to_string(port) + "/v1/stream").stream();
-    require(static_cast<bool>(stream_result), stream_result ? std::string() : stream_result.error().message());
+    lighter::check(static_cast<bool>(stream_result), stream_result ? std::string() : stream_result.error().message());
     auto streamed = std::move(*stream_result);
     http::sse::EventStream events(std::move(streamed));
 
     auto first = co_await events.next();
-    require(first.has_value() && *first, "first event missing before the stream stalled");
+    lighter::check(first.has_value() && *first, "first event missing before the stream stalled");
 
     // then the stream stalls; the timeout must win the race
     {
         auto raced = co_await WhenAny(events.next(), sleep(50ms));
-        require(raced.has_value() && raced->index() == 1, "idle timeout must win against a stalled stream");
+        lighter::check(raced.has_value() && raced->index() == 1, "idle timeout must win against a stalled stream");
     }
     // dropping `events` aborts the stalled transfer
 }
@@ -228,9 +222,9 @@ Task<> serve_large_body(Tcp::Acceptor listener, std::string_view payload) {
 Task<> consume_large_body(i32 port, std::string_view payload) {
     http::Client client;
     auto stream_result = co_await client.on().get("http://127.0.0.1:" + std::to_string(port) + "/big").stream();
-    require(static_cast<bool>(stream_result), stream_result ? std::string() : stream_result.error().message());
+    lighter::check(static_cast<bool>(stream_result), stream_result ? std::string() : stream_result.error().message());
     auto streamed = std::move(*stream_result);
-    require(streamed.status == 200, "large body status mismatch");
+    lighter::check(streamed.status == 200, "large body status mismatch");
 
     // Give delivery callbacks an iteration before pulling. The precise
     // backpressure threshold is verified directly below.
@@ -240,7 +234,7 @@ Task<> consume_large_body(i32 port, std::string_view payload) {
     received.reserve(payload.size());
     while (true) {
         auto chunk_result = co_await streamed.read_chunk();
-        require(static_cast<bool>(chunk_result), chunk_result ? std::string() : chunk_result.error().message());
+        lighter::check(static_cast<bool>(chunk_result), chunk_result ? std::string() : chunk_result.error().message());
         auto chunk = *chunk_result;
         if (chunk.empty()) {
             break;
@@ -249,8 +243,8 @@ Task<> consume_large_body(i32 port, std::string_view payload) {
         streamed.consume(chunk.size());
     }
 
-    require(received.size() == payload.size(), "large body size mismatch: got " + std::to_string(received.size()));
-    require(received == payload, "large body content mismatch");
+    lighter::check(received.size() == payload.size(), "large body size mismatch: got " + std::to_string(received.size()));
+    lighter::check(received == payload, "large body content mismatch");
 }
 
 void check_backpressure_threshold(EventLoop &loop) {
@@ -262,8 +256,8 @@ void check_backpressure_threshold(EventLoop &loop) {
 
     char byte = 'y';
     const auto accepted = http::detail::InflightRequest::on_write(&byte, 1, 1, &request);
-    require(accepted == CURL_WRITEFUNC_PAUSE && conduit.paused && conduit.buffer.size() == http::detail::StreamConduit::k_high_water,
-            "streaming backpressure did not pause before accepting bytes above the high-water mark");
+    lighter::check(accepted == CURL_WRITEFUNC_PAUSE && conduit.paused && conduit.buffer.size() == http::detail::StreamConduit::k_high_water,
+                   "streaming backpressure did not pause before accepting bytes above the high-water mark");
 }
 
 // --- scenario 6: proxy CONNECT headers are not origin response headers -----
@@ -281,20 +275,20 @@ Task<> reject_connect_headers_as_response(i32 port) {
     http::Client client;
     auto stream_result =
         co_await client.on().get("https://example.invalid/stream").proxy("http://127.0.0.1:" + std::to_string(port)).stream();
-    require(!stream_result, "proxy CONNECT headers must not resolve a streaming origin response");
+    lighter::check(!stream_result, "proxy CONNECT headers must not resolve a streaming origin response");
 }
 
 // --- harness ----------------------------------------------------------------
 
 i32 listen_port(Tcp::Acceptor &listener) {
     auto port = Tcp::local_port(listener);
-    require(static_cast<bool>(port), "failed to query listener port");
+    lighter::check(static_cast<bool>(port), "failed to query listener port");
     return *port;
 }
 
 Tcp::Acceptor make_listener(EventLoop &loop) {
     auto listener = Tcp::listen("127.0.0.1", 0, {}, loop);
-    require(static_cast<bool>(listener), "failed to create test listener");
+    lighter::check(static_cast<bool>(listener), "failed to create test listener");
     return std::move(*listener);
 }
 
@@ -332,7 +326,7 @@ int main() {
         loop.run();
         std::ignore = server.value();
         std::ignore = client.value();
-        require(disconnected, "dropping the 429 stream must abort the transfer");
+        lighter::check(disconnected, "dropping the 429 stream must abort the transfer");
     }
 
     // scenario 3
@@ -354,8 +348,8 @@ int main() {
         std::ignore = server.value();
         std::ignore = client.value();
         std::ignore = trigger.value();
-        require(events_seen == 1, "one event should arrive before the interrupt");
-        require(disconnected, "cancelling the consumer must abort the transfer");
+        lighter::check(events_seen == 1, "one event should arrive before the interrupt");
+        lighter::check(disconnected, "cancelling the consumer must abort the transfer");
     }
 
     // scenario 4
@@ -371,7 +365,7 @@ int main() {
         loop.run();
         std::ignore = server.value();
         std::ignore = client.value();
-        require(disconnected, "dropping after the timeout must abort the transfer");
+        lighter::check(disconnected, "dropping after the timeout must abort the transfer");
     }
 
     // scenario 5

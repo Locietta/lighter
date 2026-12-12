@@ -1,23 +1,16 @@
 #include <chrono>
-#include <cstdio>
-#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <lighter/async/async.h>
 #include <lighter/types.hpp>
+#include <lighter/utils/panic.h>
 
 namespace {
 
 using namespace lighter;
 using namespace std::chrono_literals;
-
-void require(bool condition, std::string message) {
-    if (!condition) {
-        throw std::runtime_error(std::move(message));
-    }
-}
 
 /// A single-shot Timer resumes its waiter exactly once.
 Task<void, Error> single_shot(std::vector<std::string> &log) {
@@ -92,7 +85,8 @@ Task<void, Error> rejects_second_waiter(bool &first_ok, bool &second_rejected) {
 
     // Each branch swallows its own outcome: the second is expected to fail, and
     // an un-caught sibling error under WhenAll would cancel the group.
-    co_await WhenAll(first(timer, first_ok), second(timer, second_rejected));
+    auto joined = co_await WhenAll(first(timer, first_ok), second(timer, second_rejected));
+    check(joined.has_value(), "both timer waiters must finish normally");
 }
 
 /// yield() resumes on a later loop iteration, strictly after callbacks that
@@ -126,25 +120,17 @@ i32 run_all() {
     loop.schedule(rejects_second_waiter(first_ok, second_rejected));
     loop.run();
 
-    require(single_log.size() == 1 && single_log[0] == "fired", "single-shot Timer must fire exactly once");
-    require(ticks == 5, "repeating Timer must fire 5 times, got " + std::to_string(ticks));
-    require(!resumed, "a cancelled sleep must not resume its coroutine body");
-    require(observed_cancel, "cancelling a pending Timer wait must surface as Cancellation");
-    require(yield_log.size() == 2, "yield test must record both steps");
-    require(first_ok, "the first waiter must still receive its tick");
-    require(second_rejected, "a second concurrent wait must be reported, not silently satisfied");
+    lighter::check(single_log.size() == 1 && single_log[0] == "fired", "single-shot Timer must fire exactly once");
+    lighter::check(ticks == 5, "repeating Timer must fire 5 times, got " + std::to_string(ticks));
+    lighter::check(!resumed, "a cancelled sleep must not resume its coroutine body");
+    lighter::check(observed_cancel, "cancelling a pending Timer wait must surface as Cancellation");
+    lighter::check(yield_log.size() == 2, "yield test must record both steps");
+    lighter::check(first_ok, "the first waiter must still receive its tick");
+    lighter::check(second_rejected, "a second concurrent wait must be reported, not silently satisfied");
 
     return 0;
 }
 
 } // namespace
 
-int main() {
-    try {
-        return run_all();
-    } catch (const std::exception &e) {
-        std::fputs(e.what(), stderr);
-        std::fputc('\n', stderr);
-        return 1;
-    }
-}
+int main() { return run_all(); }

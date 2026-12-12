@@ -1,5 +1,3 @@
-#include <cstdio>
-#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -7,14 +5,11 @@
 #include <lighter/async/io/loop.h>
 #include <lighter/async/runtime/task.h>
 #include <lighter/utils/fs.h>
+#include <lighter/utils/panic.h>
 
 namespace {
 
 using namespace lighter;
-
-void require(bool condition, std::string message) {
-    if (!condition) throw std::runtime_error(std::move(message));
-}
 
 Task<void, Error> exercise_directory_handle(bool &moved_from_empty, bool &assigned_from_empty, bool &closed) {
     auto source = co_await fs::opendir(".").or_fail();
@@ -32,8 +27,9 @@ Task<void, Error> exercise_directory_handle(bool &moved_from_empty, bool &assign
 
 int run_all() {
     const auto executable = executable_path();
-    require(!executable.empty() && std::filesystem::is_regular_file(executable), "executable_path must resolve the running test binary");
-    require(executable_directory() == executable.parent_path(), "executable_directory must contain the running test binary");
+    lighter::check(!executable.empty() && std::filesystem::is_regular_file(executable),
+                   "executable_path must resolve the running test binary");
+    lighter::check(executable_directory() == executable.parent_path(), "executable_directory must contain the running test binary");
 
     EventLoop loop;
     bool moved_from_empty = false;
@@ -44,21 +40,13 @@ int run_all() {
     loop.run();
 
     auto outcome = task.result();
-    require(outcome.has_value(), "directory handle lifecycle failed");
-    require(moved_from_empty, "move construction must transfer exactly one native handle");
-    require(assigned_from_empty, "move assignment must transfer into an empty destination");
-    require(closed, "closedir must invalidate the native handle");
+    lighter::check(outcome.has_value(), "directory handle lifecycle failed");
+    lighter::check(moved_from_empty, "move construction must transfer exactly one native handle");
+    lighter::check(assigned_from_empty, "move assignment must transfer into an empty destination");
+    lighter::check(closed, "closedir must invalidate the native handle");
     return 0;
 }
 
 } // namespace
 
-int main() {
-    try {
-        return run_all();
-    } catch (const std::exception &error) {
-        std::fputs(error.what(), stderr);
-        std::fputc('\n', stderr);
-        return 1;
-    }
-}
+int main() { return run_all(); }

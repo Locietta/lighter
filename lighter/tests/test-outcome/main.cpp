@@ -1,6 +1,5 @@
 #include <concepts>
 #include <memory>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -9,6 +8,7 @@
 #include <lighter/async/io/loop.h>
 #include <lighter/async/runtime/task.h>
 #include <lighter/async/vocab/outcome.h>
+#include <lighter/utils/panic.h>
 
 namespace {
 
@@ -39,39 +39,33 @@ static_assert(std::same_as<decltype(std::declval<const ValueOutcome &&>().value(
 static_assert(std::same_as<decltype(*std::declval<ValueOutcome &>()), std::string &>);
 static_assert(std::same_as<decltype(*std::declval<ValueOutcome &&>()), std::string &&>);
 
-void require(bool condition, std::string message) {
-    if (!condition) {
-        throw std::runtime_error(std::move(message));
-    }
-}
-
 void test_value() {
     Outcome<std::string, int, bool> outcome("value");
-    require(outcome.has_value(), "value outcome has the wrong state");
-    require(outcome.value() == "value", "value accessor returned the wrong value");
-    require(*outcome == "value", "dereference returned the wrong value");
-    require(outcome->size() == 5, "arrow returned the wrong value");
+    lighter::check(outcome.has_value(), "value outcome has the wrong state");
+    lighter::check(outcome.value() == "value", "value accessor returned the wrong value");
+    lighter::check(*outcome == "value", "dereference returned the wrong value");
+    lighter::check(outcome->size() == 5, "arrow returned the wrong value");
 }
 
 void test_error() {
     Outcome<std::string, int, bool> outcome(outcome_error(42));
-    require(outcome.has_error(), "error outcome has the wrong state");
-    require(outcome.error() == 42, "error accessor returned the wrong error");
+    lighter::check(outcome.has_error(), "error outcome has the wrong state");
+    lighter::check(outcome.error() == 42, "error accessor returned the wrong error");
 }
 
 void test_cancellation() {
     Outcome<std::string, int, bool> outcome(outcome_cancel(true));
-    require(outcome.is_cancelled(), "cancelled outcome has the wrong state");
-    require(outcome.cancellation(), "cancellation accessor returned the wrong value");
+    lighter::check(outcome.is_cancelled(), "cancelled outcome has the wrong state");
+    lighter::check(outcome.cancellation(), "cancellation accessor returned the wrong value");
 }
 
 void test_value_only_move_only() {
     Outcome<std::unique_ptr<int>, void, void> outcome(std::make_unique<int>(7));
-    require(*outcome.value() == 7, "lvalue access must not move the value out");
-    require(outcome.value() != nullptr, "lvalue access left the value in place");
-    require(*outcome->get() == 7, "arrow must reach the stored value");
+    lighter::check(*outcome.value() == 7, "lvalue access must not move the value out");
+    lighter::check(outcome.value() != nullptr, "lvalue access left the value in place");
+    lighter::check(*outcome->get() == 7, "arrow must reach the stored value");
     auto moved = std::move(outcome).value();
-    require(moved && *moved == 7, "rvalue access must move the value out");
+    lighter::check(moved && *moved == 7, "rvalue access must move the value out");
 }
 
 Task<std::unique_ptr<int>> make_box(int value) { co_return std::make_unique<int>(value); }
@@ -91,9 +85,9 @@ void test_task_move_only_result() {
     loop.schedule(task);
     loop.schedule(boxed);
     loop.run();
-    require(seen == 42, "awaited move-only result has the wrong value");
+    lighter::check(seen == 42, "awaited move-only result has the wrong value");
     auto result = boxed.result();
-    require(result && *result == 5, "Task::result must move a move-only value out");
+    lighter::check(result && *result == 5, "Task::result must move a move-only value out");
 }
 
 } // namespace

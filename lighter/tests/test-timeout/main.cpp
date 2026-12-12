@@ -1,22 +1,15 @@
 #include <chrono>
-#include <cstdio>
-#include <stdexcept>
 #include <string>
 #include <utility>
 
 #include <lighter/async/async.h>
 #include <lighter/types.hpp>
+#include <lighter/utils/panic.h>
 
 namespace {
 
 using namespace lighter;
 using namespace std::chrono_literals;
-
-void require(bool condition, std::string message) {
-    if (!condition) {
-        throw std::runtime_error(std::move(message));
-    }
-}
 
 /// Finishes well inside any budget used below.
 Task<i32, Error> quick(i32 value) {
@@ -149,28 +142,20 @@ i32 run_all() {
     loop.schedule(native_clock_duration(native_duration_ok));
     loop.run();
 
-    require(value_ok, "a Task that beats its budget must forward its value");
-    require(timeout_ok, "an expired budget must fail with k_connection_timed_out");
-    require(!inner_finished, "a timed-out Task must be cancelled, not left running");
-    require(error_ok, "a structured Error must outrank the timeout");
-    require(cancel_ok, "an outer token must cancel rather than time out");
-    require(zero_ok, "a zero budget must time out suspended work");
-    require(zero_immediate_ok, "a zero budget must allow work that completes without suspending");
-    require(negative_ok, "a negative budget must time out rather than hang");
-    require(void_ok, "a void-valued Task must round-trip through with_timeout");
-    require(native_duration_ok, "with_timeout must accept a steady_clock::duration");
+    lighter::check(value_ok, "a Task that beats its budget must forward its value");
+    lighter::check(timeout_ok, "an expired budget must fail with k_connection_timed_out");
+    lighter::check(!inner_finished, "a timed-out Task must be cancelled, not left running");
+    lighter::check(error_ok, "a structured Error must outrank the timeout");
+    lighter::check(cancel_ok, "an outer token must cancel rather than time out");
+    lighter::check(zero_ok, "a zero budget must time out suspended work");
+    lighter::check(zero_immediate_ok, "a zero budget must allow work that completes without suspending");
+    lighter::check(negative_ok, "a negative budget must time out rather than hang");
+    lighter::check(void_ok, "a void-valued Task must round-trip through with_timeout");
+    lighter::check(native_duration_ok, "with_timeout must accept a steady_clock::duration");
 
     return 0;
 }
 
 } // namespace
 
-int main() {
-    try {
-        return run_all();
-    } catch (const std::exception &e) {
-        std::fputs(e.what(), stderr);
-        std::fputc('\n', stderr);
-        return 1;
-    }
-}
+int main() { return run_all(); }

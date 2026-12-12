@@ -1,5 +1,4 @@
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -7,18 +6,13 @@
 
 #include <lighter/http/sse.h>
 #include <lighter/types.hpp>
+#include <lighter/utils/panic.h>
 
 namespace {
 
 using namespace lighter;
 using http::sse::Event;
 using http::sse::Parser;
-
-void require(bool condition, std::string message) {
-    if (!condition) {
-        throw std::runtime_error(std::move(message));
-    }
-}
 
 std::vector<Event> drain(Parser &parser) {
     std::vector<Event> events;
@@ -42,10 +36,10 @@ std::vector<Event> parse_any_split(std::string_view stream) {
             parser.feed(stream.substr(off, chunk));
         }
         auto got = drain(parser);
-        require(got.size() == expected.size(), "chunk size " + std::to_string(chunk) + ": event count mismatch");
+        lighter::check(got.size() == expected.size(), "chunk size " + std::to_string(chunk) + ": event count mismatch");
         for (usize i = 0; i < got.size(); ++i) {
-            require(got[i].event == expected[i].event && got[i].data == expected[i].data && got[i].id == expected[i].id,
-                    "chunk size " + std::to_string(chunk) + ": event " + std::to_string(i) + " mismatch");
+            lighter::check(got[i].event == expected[i].event && got[i].data == expected[i].data && got[i].id == expected[i].id,
+                           "chunk size " + std::to_string(chunk) + ": event " + std::to_string(i) + " mismatch");
         }
     }
     return expected;
@@ -69,15 +63,15 @@ void test_openai_style_stream() {
                                     "data: [DONE]\n"
                                     "\n";
     auto events = parse_any_split(stream);
-    require(events.size() == 5, "openai stream event count mismatch");
+    lighter::check(events.size() == 5, "openai stream event count mismatch");
 
     // payloads must arrive byte-for-byte; decoding them is the application's job
-    require(events[1].data == R"({"id":"c1","choices":[{"delta":{"content":"Hel"},"index":0}]})",
-            "data payload must pass through verbatim");
+    lighter::check(events[1].data == R"({"id":"c1","choices":[{"delta":{"content":"Hel"},"index":0}]})",
+                   "data payload must pass through verbatim");
     // the [DONE] sentinel is application-level: parser must pass it through untouched
-    require(events.back().data == "[DONE]", "sentinel event must pass through verbatim");
+    lighter::check(events.back().data == "[DONE]", "sentinel event must pass through verbatim");
     for (const auto &event : events) {
-        require(event.event == "message", "data-only events default to type 'message'");
+        lighter::check(event.event == "message", "data-only events default to type 'message'");
     }
 }
 
@@ -96,11 +90,12 @@ void test_anthropic_style_stream() {
                                     "data: {\"type\":\"message_stop\"}\n"
                                     "\n";
     auto events = parse_any_split(stream);
-    require(events.size() == 4, "anthropic stream event count mismatch");
-    require(events[0].event == "message_start", "event type mismatch");
-    require(events[1].event == "content_block_delta" && events[2].event == "content_block_delta", "delta event types mismatch");
-    require(events[3].event == "message_stop", "terminal event type mismatch");
-    require(events[2].data == R"({"type":"content_block_delta","delta":{"text":"!"}})", "named events must keep their data verbatim");
+    lighter::check(events.size() == 4, "anthropic stream event count mismatch");
+    lighter::check(events[0].event == "message_start", "event type mismatch");
+    lighter::check(events[1].event == "content_block_delta" && events[2].event == "content_block_delta", "delta event types mismatch");
+    lighter::check(events[3].event == "message_stop", "terminal event type mismatch");
+    lighter::check(events[2].data == R"({"type":"content_block_delta","delta":{"text":"!"}})",
+                   "named events must keep their data verbatim");
 }
 
 void test_multiline_data() {
@@ -111,8 +106,8 @@ void test_multiline_data() {
                                     "data: after blank\n"
                                     "\n";
     auto events = parse_any_split(stream);
-    require(events.size() == 1, "multiline event count mismatch");
-    require(events[0].data == "line one\nline two\n\nafter blank", "multiline data join mismatch");
+    lighter::check(events.size() == 1, "multiline event count mismatch");
+    lighter::check(events[0].data == "line one\nline two\n\nafter blank", "multiline data join mismatch");
 }
 
 void test_line_endings_and_bom() {
@@ -125,8 +120,8 @@ void test_line_endings_and_bom() {
                                     "data: lf\n"
                                     "\n";
     auto events = parse_any_split(stream);
-    require(events.size() == 3, "line ending event count mismatch");
-    require(events[0].data == "crlf" && events[1].data == "lone-cr" && events[2].data == "lf", "line ending data mismatch");
+    lighter::check(events.size() == 3, "line ending event count mismatch");
+    lighter::check(events[0].data == "crlf" && events[1].data == "lone-cr" && events[2].data == "lf", "line ending data mismatch");
 }
 
 void test_id_retry_and_edge_fields() {
@@ -151,12 +146,12 @@ void test_id_retry_and_edge_fields() {
     parser.feed(stream);
     auto events = drain(parser);
 
-    require(events.size() == 4, "edge field event count mismatch, got " + std::to_string(events.size()));
-    require(events[0].id == "41" && events[1].id == "41" && events[2].id == "41", "last_event_id persistence mismatch");
-    require(parser.last_event_id() == "41", "parser last_event_id mismatch");
-    require(parser.retry_ms() == std::optional<u64>(3000), "retry value mismatch");
-    require(events[3].data == "\nx", "colon-less data field should contribute an empty line");
-    require(events[3].event == "message", "event type must reset after the empty dispatch");
+    lighter::check(events.size() == 4, "edge field event count mismatch, got " + std::to_string(events.size()));
+    lighter::check(events[0].id == "41" && events[1].id == "41" && events[2].id == "41", "last_event_id persistence mismatch");
+    lighter::check(parser.last_event_id() == "41", "parser last_event_id mismatch");
+    lighter::check(parser.retry_ms() == std::optional<u64>(3000), "retry value mismatch");
+    lighter::check(events[3].data == "\nx", "colon-less data field should contribute an empty line");
+    lighter::check(events[3].event == "message", "event type must reset after the empty dispatch");
 }
 
 void test_incomplete_tail_not_dispatched() {
@@ -165,13 +160,13 @@ void test_incomplete_tail_not_dispatched() {
     Parser parser;
     parser.feed("data: complete\n\ndata: trunca");
     auto events = drain(parser);
-    require(events.size() == 1, "incomplete tail must not dispatch");
-    require(events[0].data == "complete", "complete event data mismatch");
+    lighter::check(events.size() == 1, "incomplete tail must not dispatch");
+    lighter::check(events[0].data == "complete", "complete event data mismatch");
 
     // if the rest arrives after all (e.g. was just fragmentation), it dispatches
     parser.feed("ted\n\n");
     auto rest = drain(parser);
-    require(rest.size() == 1 && rest[0].data == "truncated", "resumed tail dispatch mismatch");
+    lighter::check(rest.size() == 1 && rest[0].data == "truncated", "resumed tail dispatch mismatch");
 }
 
 void test_interleaved_keepalives() {
@@ -183,8 +178,8 @@ void test_interleaved_keepalives() {
                                     ": keep-alive 2\n"
                                     "\n";
     auto events = parse_any_split(stream);
-    require(events.size() == 1, "keepalive event count mismatch");
-    require(events[0].data == "part1\npart2", "comments must not interrupt data accumulation");
+    lighter::check(events.size() == 1, "keepalive event count mismatch");
+    lighter::check(events[0].data == "part1\npart2", "comments must not interrupt data accumulation");
 }
 
 } // namespace
