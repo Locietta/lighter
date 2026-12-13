@@ -1,10 +1,13 @@
-module(name = "lighter")
+module(
+    name = "lighter",
+    version = "0.6.0",
+)
+
+bazel_dep(name = "platforms", version = "1.0.0")
+bazel_dep(name = "rules_cc", version = "0.2.28")
+bazel_dep(name = "loia", version = "0.23.0")
 
 bazel_dep(name = "xclang", version = "23.1.7.1", dev_dependency = True)
-
-bazel_dep(name = "loia", version = "0.23.0")
-bazel_dep(name = "rules_cc", version = "0.2.28")
-bazel_dep(name = "platforms", version = "1.0.0")
 
 native_deps = use_repo_rule("//bazel:native_deps.bzl", "native_deps")
 
