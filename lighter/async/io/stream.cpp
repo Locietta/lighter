@@ -74,19 +74,32 @@ struct StreamReadAwait : uv::AwaitOp<StreamReadAwait> {
         LIGHTER_ASSERT(s != nullptr);
 
         auto [dst, writable] = s->buffer.get_write_ptr();
+        if (writable == 0) {
+            // Do not call uv_read_stop() here: libuv clears read_cb before
+            // invoking it with UV_ENOBUFS when alloc_cb returns an empty buffer.
+            buf->base = nullptr;
+            buf->len = 0;
+            return;
+        }
         buf->base = dst;
         buf->len = static_cast<decltype(buf->len)>(writable);
-
-        if (writable == 0) {
-            uv::read_stop(*reinterpret_cast<uv_stream_t *>(handle));
-            s->active_read_mode = Stream::Self::ReadMode::NONE;
-        }
     }
 
     // When nread=0, it means no data was read but the Stream is still alive (e.g., EAGAIN).
     static void on_read(uv_stream_t *stream, isize nread, const uv_buf_t *) {
         auto s = static_cast<Stream::Self *>(stream->data);
         LIGHTER_ASSERT(s != nullptr);
+        if (nread == UV_ENOBUFS) {
+            uv::read_stop(*stream);
+            s->active_read_mode = Stream::Self::ReadMode::NONE;
+            if (s->reader.has_waiter() && s->buffer.readable_bytes() > 0) {
+                auto *reader = s->reader.waiter;
+                s->reader.disarm();
+                s->error_code = {};
+                reader->complete();
+            }
+            return;
+        }
         if (auto err = uv::status_to_error(nread)) {
             uv::read_stop(*stream);
             s->active_read_mode = Stream::Self::ReadMode::NONE;
@@ -99,6 +112,9 @@ struct StreamReadAwait : uv::AwaitOp<StreamReadAwait> {
                 s->error_code = err;
                 reader->complete();
             }
+            return;
+        }
+        if (nread == 0) {
             return;
         }
 
@@ -192,6 +208,10 @@ struct StreamReadSomeAwait : uv::AwaitOp<StreamReadSomeAwait> {
         // fires after stop(), there is nothing left to complete - just bail out.
         auto *aw = static_cast<StreamReadSomeAwait *>(s->reader.waiter);
         if (!aw) {
+            if (nread == UV_ENOBUFS && s->active_read_mode != Stream::Self::ReadMode::NONE) {
+                uv::read_stop(*stream);
+                s->active_read_mode = Stream::Self::ReadMode::NONE;
+            }
             return;
         }
 

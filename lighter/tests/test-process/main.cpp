@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <memory>
 #include <semaphore>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -13,6 +14,39 @@ namespace {
 
 using namespace lighter;
 
+constexpr usize k_output_size = 4 * 64 * 1024 + 17;
+
+Task<> exercise_full_pipe() {
+    Process::Options opts;
+    opts.file = executable_path().string();
+    opts.args = {opts.file, "--large-output"};
+    opts.creation.windows_hide = true;
+    opts.streams = {Process::Stdio::ignore(), Process::Stdio::pipe(false, true), Process::Stdio::ignore()};
+    auto child = Process::spawn(opts);
+    check(child.has_value(), "spawn large writer");
+
+    // Hold the first borrowed chunk across an event-loop turn so the reader
+    // can fill its ring while the producer still has more bytes ready.
+    auto &output = child->stdout_pipe;
+    const auto first = co_await output.read_chunk();
+    check(first && !first->empty(), "first pipe chunk");
+    co_await yield();
+    std::string bytes(first->data(), first->size());
+    output.consume(first->size());
+    for (;;) {
+        auto part = co_await output.read();
+        if (!part) {
+            check(part.error() == Error::k_end_of_file, "pipe must end with EOF");
+            break;
+        }
+        check(!part->empty(), "a live read must make progress");
+        bytes += *part;
+    }
+    auto status = co_await child->proc.wait();
+    check(status && status->status == 0 && status->term_signal == 0, "large writer exited");
+    check(bytes == std::string(k_output_size, 'x'), "resume after a full ring without dropping input");
+}
+
 Task<> cancel_after_ready(Pipe &output, CancellationSource &source) {
     auto ready = co_await output.read();
     check(ready && *ready == "!", "child must be waiting for input");
@@ -20,6 +54,7 @@ Task<> cancel_after_ready(Pipe &output, CancellationSource &source) {
 }
 
 Task<bool> exercise_process() {
+    co_await exercise_full_pipe();
     Process::Options opts;
     opts.file = executable_path().string();
     opts.args = {opts.file, "--child"};
@@ -60,6 +95,10 @@ Task<bool> exercise_queue() {
 } // namespace
 
 int main(int argc, char **argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--large-output") {
+        const std::string output(k_output_size, 'x');
+        return std::fwrite(output.data(), 1, output.size(), stdout) == output.size() ? 0 : 1;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--child") {
         std::putchar('!');
         std::fflush(stdout);
