@@ -1,19 +1,20 @@
-This is "lighter", a C++ infrastructure library (coroutine runtime on libuv, libcurl HTTP, codecs, utilities). It was extracted from liminal and is consumed by liminal and lilia as an xmake package (recipe in `Locietta/xmake-repo`, `packages/l/lighter`).
+This is "lighter", a C++23 async infrastructure library (coroutine runtime on libuv, libcurl HTTP/SSE, UTF-8, panic) built as pure C++23 modules on [Loia](https://github.com/engrave-music/loia), Bazel 9.3.2, and `xclang 23.1.7.1` with `-fno-exceptions -fno-rtti`. It is published as a Bzlmod module in `Locietta/bazel-registry` and consumed by `lilia` and other projects.
 
-The full library builds with C++26 and xmake. The runtime and HTTP client also build with C++23, xclang and Loia under Bazel, with exceptions and RTTI disabled. Check `docs/dev/code-style-guide.md` and `docs/dev/compiler-workarounds.md`.
+Check `docs/dev/code-style-guide.md` and `docs/dev/compiler-workarounds.md`.
 
-Compiler toolchain, C dependencies and python tools are managed by pixi:
+Pixi (`pixi.toml`) manages `bazelisk`, C ABI dependencies (`libuv`, `libcurl`), and formatters:
 
-- `pixi run bazelisk test :all` (and `--config=asan`): C++23 runtime and client tests. See the README for Linux loader setup.
-- `pixi run configure`: development configure
-- `pixi run build`: build the project
-- `pixi run format <paths...>`: format given files
-- `pixi run test-all`: run all tests
-- `pixi run test-remote-linux --host cachy` (and `-sanitize`): Linux and ASan/UBSan lanes on the remote host
+- `pixi run build`: build all targets (`//:core`, `//:async`, `//:http`, tests)
+- `pixi run test-all`: run all C++23 module tests
+- `pixi run test-release`: run tests in release mode (`--config=release`)
+- `pixi run test-sanitize`: run tests under ASan+UBSan (`--config=asan`)
+- `pixi run format <paths...>`: format given files (`pixi run format-check` to verify)
 
-Manage C++ dependencies in the build system for each supported target. Headers and module interfaces must remain platform-neutral; include Windows SDK and POSIX headers only from implementation units.
+Architecture rules:
 
-Versions follow semver (0.x for now: breaking changes bump the minor). Consumers pin a released version. To release: bump `version` in `pixi.toml`, tag `vX.Y.Z`, update the recipe's `add_versions` in `Locietta/xmake-repo`, and bump the consumers. Consumers can build against a local checkout with `LIGHTER_SOURCE_DIR`.
+- Zero `.h`/`.hpp` files and zero STL headers across library and tests. Public module interfaces (`lighter.core`, `lighter.async`, `lighter.http` and their exported partitions) compile strictly with `-nostdinc -nostdinc++`.
+- Platform headers (`uv.h`, `curl/curl.h`, Windows SDK, POSIX headers) live exclusively in private C-interop modules (`lighter.internal.uv`, `lighter.internal.curl`) and `.cpp` implementation units (`-nostdinc++`).
+- Versions follow semver (`0.x`: breaking changes bump the minor). To release: bump `version` in `MODULE.bazel` and `pixi.toml`, tag `vX.Y.Z`, publish the new version in `Locietta/bazel-registry`, and bump consumers.
 
 Commit headlines follow `<type>(<scope>): <subject>`.
 

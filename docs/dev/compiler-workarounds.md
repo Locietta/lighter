@@ -1,31 +1,15 @@
 # Compiler workarounds
 
-## Runtime headers
+## Coroutines and `loia.coroutine`
 
-The xclang build uses C++23 with libc++. Keep the Loia module imports in
-the shared vocabulary headers so the GCC build can use its own equivalents.
-The libcurl option hook uses `std::function` when the standard library lacks
-`std::copyable_function`. Its targets must be const-invocable and own any
-string data needed after copying a request.
+- `lighter.async` uses `@loia//:coroutine` (`loia.coroutine`) for C++20/23 coroutine handles and traits without pulling `<coroutine>` into strict `-nostdinc -nostdinc++` interfaces.
+- Error and cancellation channels are aggregated using partial specialization. Preserve first-seen ordering because the resulting `loia::Variant` indices are observable (`test-task-group` covers aliases, void channels, repeated types, and range combinators).
 
-The C++23 runtime aggregates error and cancellation types using partial
-specialization. Preserve first-seen ordering because the resulting variant
-indices are observable. The task-group tests cover aliases, void channels,
-repeated types and range combinators.
+## Nested template workarounds in Clang 23
 
-## Assertions and diagnostics
+- In `lighter/async/native.cppm`, `Acceptor` state specializations are instantiated concretely rather than as nested class templates to avoid an xclang 23 nested-template ICE across module partitions.
 
-The shared headers use `LIGHTER_ASSERT`. The xmake development profile
-explicitly enables these checks because it defines `NDEBUG`. On GCC the
-panic handler also handles contract violations in consumer code. Guard the
-handler with `__cpp_contracts` and stack trace support with the standard
-library feature macro. Terminal restoration must still run when the
-standard library has no stack trace support.
+## Module-private `thread_local` and C interop
 
-## Relocation
-
-GCC uses the annotated reflection-based relocation trait. The Loia build
-uses `loia::TriviallyRelocatable`. For pointer copies between distinct
-complete types, use the standard-layout derived-to-base check in
-`lighter/utils/memory.h` because xclang's libc++ lacks
-`std::is_pointer_interconvertible_base_of_v`.
+- `lighter.internal.uv` defines its `thread_local` `LoopCloseFallback` out-of-line in `uv_internal.cpp` to keep the module interface clean and avoid cross-TU TLS linkage mismatches on MinGW/Windows.
+- Platform and C library headers (`uv.h`, `curl/curl.h`, Win32/POSIX) stay strictly inside private C-interop modules (`lighter.internal.uv`, `lighter.internal.curl`) and `.cpp` global module fragments compiled with `-nostdinc++`.

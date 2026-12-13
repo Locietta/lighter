@@ -1,6 +1,6 @@
 This is a concise code style guide for the lighter library. Contributors or agents should follow these guidelines unless there is a compelling reason to deviate.
 
-If not specified here, just follow the code style of the existing code around the code you are writing.
+If not specified here, follow the style of the surrounding code.
 
 ## Formatting
 
@@ -8,136 +8,35 @@ Run `pixi run format <paths...>` to format specific files or directories. Pass `
 
 ## Identifier Naming
 
-See [.clang-tidy](../.clang-tidy).
+See [.clang-tidy](../../.clang-tidy).
 
-## Header Inclusion
+## Modules and C Headers
 
-The headers should be grouped with the following order:
+- Public module interfaces (`.cppm` for `lighter.core`, `lighter.async`, `lighter.http`, and exported partitions) compile with `-nostdinc -nostdinc++`. They must contain no `#include` directives and no global module fragment.
+- Implementation units (`.cpp`) and private C-interop modules (`lighter.internal.uv`, `lighter.internal.curl`) compile with `-nostdinc++`. Keep C headers (`uv.h`, `curl/curl.h`, POSIX/Win32 headers) inside the global module fragment of those private units only.
+- Order `import` declarations cleanly after the `module` declaration.
 
-```c++
-/// interface header of the current .cpp file
-#include "interface.h"
+## Structs and Vocabulary Types
 
-// std headers
-#include <cstdlib>
-#include <vector>
-
-// other 3rd party headers
-#include <fmt/format.h>
-
-// other headers from this project
-#include <lighter/http/client.h>
-#include <lighter/async/async.h>
-```
-
-## Structs, Custom Types
-
-Always use `struct`, do not use `class` for custom types. This way, we don't need to write `public:` for every struct, and when we need to inherit, we don't need to write `public` in the inheritance list.
-
-## Polymorphism
-
-We generally avoid virtual functions in this project. If you need polymorphism, use `ngcpp-proxy`. It provides a dynamic dispatch mechanism based on fat pointers, much closer to Rust's trait objects. It also supports static dispatch with `PRO_DEF_MEM_DISPATCH` and `PRO_DEF_FREE_DISPATCH`. An example:
-
-```c++
-struct RenderContext {};
-
-PRO_DEF_MEM_DISPATCH(DrawDispatch, draw); // generate a templated dispatch funtion draw at global scope
-
-inline constexpr DrawDispatch draw{};
-
-struct DrawableFacade
-    : pro::facade_builder
-        ::add_convention<
-            DrawDispatch,
-            void(RenderContext&) const>
-        ::build
-{};
-
-struct Mesh {
-    void draw(RenderContext&) const
-    {
-        // ...
-    }
-};
-
-template<class T>
-concept Drawable = requires(
-    const T& value,
-    RenderContext& ctx)
-{
-    { draw(value, ctx) } -> std::same_as<void>;
-};
-
-void render_static(
-    const Drawable auto& value,
-    RenderContext& ctx)
-{
-    draw(value, ctx);        // statically dispatched
-}
-
-void render_dynamic(
-    const pro::proxy<DrawableFacade>& value,
-    RenderContext& ctx)
-{
-    draw(*value, ctx);       // dynamically dispatched by Proxy
-}
-```
-
-This way we can keep the main structs in our codebase as plain non virtual structs, with better memory layout and data locality, and still have polymorphism when needed.
-
-## Callable Wrappers
-
-In shared code, include `lighter/utils/function.h`. Use `FnRef` for
-synchronous calls where the caller retains ownership and `UniqueFn` to store
-or transfer a callback. The Bazel build uses Loia's implementations and the
-GCC build uses the corresponding standard types. Copyable callbacks need
-explicit copy semantics. For example, copying an HTTP request must preserve
-its native option values after the original is destroyed.
-
-## Basic Types
-
-Use the short convenience types defined in `lighter/types.hpp`; for example, the project spelling for an unsigned size is `usize`.
-
-These types are directly available inside the `lighter` namespace. In another namespace, `using namespace lighter::types;` is generally recommended.
+- Prefer `struct` over `class` for custom types.
+- Use Loia's short integer and vocabulary types (`i32`, `u64`, `usize`, `String`, `StrView`, `Vec`, `Span`, `Optional`, `Variant`, `Box`, `Arc`, `Duration`, `SourceLocation`, `FnRef`, `UniqueFn`). These integer types are re-exported into `namespace lighter` via `using namespace loia::types;`.
+- Avoid virtual functions; use `loia::Dyn` or value-based type erasure (`FnRef` / `UniqueFn`) when dynamic dispatch is needed.
 
 ## Assertions and Panic
 
-Use `LIGHTER_ASSERT(predicate)` for programmer obligations and internal
-invariants, including preconditions at the beginning of a function. Keep
-predicates free of side effects. Release builds may skip them entirely.
-
-Use `lighter::check(condition, message)` for checks that must run in production
-and `lighter::panic(message)` for unconditional fatal paths.
+- Use `LIGHTER_ASSERT(predicate)` / `loia::check` for internal invariants; keep predicates side-effect-free.
+- Use `lighter::check(condition, message)` for checks that must run in production and `lighter::panic(message)` for unconditional fatal paths.
 
 ## Error Handling
 
-Shared runtime and client code must build with exceptions and RTTI disabled.
-Return recoverable failures through the task's typed error channel or an
-`Outcome`. Keep cancellation separate from an error. Propagate failures to
-the caller that can act on them, including across coroutine boundaries with
-`.or_fail()`. Synchronous operations without cancellation can use
-`std::expected`. Reserve panic for unrecoverable failures.
-
-The GCC build also supports propagation of exceptions thrown by consumers.
-Guard exception-specific code and tests with `LIGHTER_ENABLE_EXCEPTIONS`.
+- Everything builds with `-fno-exceptions -fno-rtti`.
+- Return recoverable failures through the task's typed error channel or `Outcome<T, E, C>`. Keep cancellation separate from errors, and propagate failures across coroutine boundaries with `.or_fail()`.
+- Reserve `panic` for unrecoverable invariant violations.
 
 ## Synchronization in Tests
 
-We have a couple of mock tests for concurrent code in our codebase. These tests must be deterministic and not rely on timing assumptions. You should coordinate concurrency through observable state transitions (events, barriers, callbacks, process state waits, or mock handshakes), never through an arbitrary sleep or an assumption that enough wall-clock time has passed.
+Mock and concurrency tests must be deterministic and must not rely on wall-clock timing assumptions. Coordinate concurrency through observable state transitions (events, barriers, callbacks, process waits, or mock handshakes) rather than arbitrary sleeps.
 
 ## Commit Messages
 
-The headline of a commit should follow the format: `<type>(<scope>): <subject>`, type or scope can be omitted if not applicable.
-
-If the commit is big enough and you cannot describe all important changes in the headline, you can add a body to the commit message. The body should be separated from the headline by a blank line, and preferably be a list of bullet points.
-
-An example:
-
-```
-refactor(tui): centralize slash command parsing
-
-- Lexes REPL input once into either a user prompt or an exact command name and argument string.
-- Resolves commands and aliases centrally and keeps command recognition out of individual handlers.
-- Reports unknown slash commands as command errors.
-- Supports a leading double slash as an escaped slash-prefixed user prompt.
-```
+Commit headlines follow `<type>(<scope>): <subject>` (scope may be omitted when not applicable). For larger changes, add a bullet-list body separated by a blank line.

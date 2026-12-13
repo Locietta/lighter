@@ -23,17 +23,25 @@ outcome, cancellation, ring buffer, UTF-8, panic), `@lighter//:async`
 All public module interfaces compile strictly with `-nostdinc -nostdinc++` on
 top of Loia (`loia.coroutine` and `loia::SourceLocation`).
 
-To try a local checkout, add these dependencies to the consuming project's
-`MODULE.bazel` and adjust the relative path.
+Add the registries to your root `.bazelrc`:
+
+```text
+common --registry=https://raw.githubusercontent.com/Locietta/bazel-registry/main
+common --registry=https://raw.githubusercontent.com/engrave-music/bazel-registry/main
+common --registry=https://bcr.bazel.build/
+```
+
+Then declare the dependencies in your root `MODULE.bazel`:
 
 ```starlark
 bazel_dep(name = "xclang", version = "23.1.7.1", dev_dependency = True)
 bazel_dep(name = "loia", version = "0.23.0")
-bazel_dep(name = "lighter")
-local_path_override(module_name = "lighter", path = "../lighter")
+bazel_dep(name = "lighter", version = "0.6.0")
 ```
 
-Use the registries, toolchain selection and C++ flags in [.bazelrc](.bazelrc)
+To test against an unreleased local checkout, add `local_path_override(module_name = "lighter", path = "../lighter")`.
+
+Use the toolchain selection and C++ flags from [.bazelrc](.bazelrc)
 in the **root** project. Build consumers with `cc_module_binary`,
 `cc_module_library` or `cc_module_test` from `@loia//bazel:cc_modules.bzl`.
 Compile the whole dependency graph with `-std=c++23 -fno-exceptions -fno-rtti`.
