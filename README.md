@@ -28,7 +28,7 @@ To try a local checkout, add these dependencies to the consuming project's
 
 ```starlark
 bazel_dep(name = "xclang", version = "23.1.7.1", dev_dependency = True)
-bazel_dep(name = "loia", version = "0.22.0")
+bazel_dep(name = "loia", version = "0.23.0")
 bazel_dep(name = "lighter")
 local_path_override(module_name = "lighter", path = "../lighter")
 ```
