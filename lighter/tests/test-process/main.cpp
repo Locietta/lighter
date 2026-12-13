@@ -105,6 +105,12 @@ int main(int argc, char **argv) {
         std::ignore = std::getchar();
         return 0;
     }
+    auto env = lighter::os_environ();
+    check(env.has_value() && !env->empty(), "os_environ() must return the current process environment");
+    for (const auto &entry : *env) {
+        check(!entry.first.empty(), "environment variable names must be non-empty");
+    }
+
     EventLoop loop;
     auto process = exercise_process();
     auto worker = exercise_queue();

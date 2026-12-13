@@ -7,6 +7,10 @@
 #include <lighter/types.hpp>
 #include <lighter/async/vocab/error.h>
 
+import loia.containers.seq;
+import loia.core;
+import loia.text;
+
 namespace lighter::sys {
 
 /// System memory information (all values in bytes).
@@ -151,4 +155,13 @@ Result<i32> priority(i32 pid = 0);
 /// @param pid    Process ID (0 = current Process).
 Error set_priority(i32 value, i32 pid = 0);
 
+/// Read all environment variables of the current process as (name, value) pairs.
+Result<loia::Vec<loia::Pair<loia::String, loia::String>>> os_environ();
+
 } // namespace lighter::sys
+
+namespace lighter {
+
+using sys::os_environ;
+
+} // namespace lighter

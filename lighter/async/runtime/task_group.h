@@ -1,13 +1,11 @@
 #pragma once
 
-#include <exception>
-#include <source_location>
 #include <type_traits>
 #include <vector>
 
 #include <lighter/types.hpp>
-#include <lighter/utils/config.h>
 #include <lighter/utils/panic.h>
+#include <lighter/utils/source_location.h>
 #include <lighter/utils/type_match.h>
 #include <lighter/async/runtime/node.h>
 #include <lighter/async/runtime/traits.h>
@@ -65,7 +63,7 @@ struct TaskGroup : AggregateOp {
         children.push_back(node);
         error_handlers.push_back(&extract_error<T, E>);
 
-        auto handle = node->start(*this, std::source_location::current());
+        auto handle = node->start(*this, SourceLocation::current());
         AsyncNode::resume_and_drain(handle);
         return true;
     }
@@ -104,7 +102,7 @@ private:
 
         template <typename Promise>
         std::coroutine_handle<> await_suspend(std::coroutine_handle<Promise> h,
-                                              std::source_location location = std::source_location::current()) noexcept {
+                                              SourceLocation location = SourceLocation::current()) noexcept {
             LIGHTER_ASSERT(!group.settled);
             LIGHTER_ASSERT(group.pending > 0);
             group.location = location;
@@ -134,12 +132,6 @@ private:
         result_type await_resume() {
             group.joined = true;
             group.collect_errors();
-
-#if LIGHTER_ENABLE_EXCEPTIONS
-            if (!group.exceptions.empty()) {
-                std::rethrow_exception(group.exceptions.front());
-            }
-#endif
 
             if constexpr (!std::is_void_v<error_type>) {
                 if (!group.errors.empty()) {
@@ -175,13 +167,6 @@ private:
 
     template <typename T, typename E>
     static void extract_error(AsyncNode &child, TaskGroup &g) {
-#if LIGHTER_ENABLE_EXCEPTIONS
-        if (child.propagated_exception) {
-            g.exceptions.push_back(child.propagated_exception);
-            return;
-        }
-#endif
-
         if constexpr (!std::is_void_v<E>) {
             auto *promise = static_cast<TaskPromiseObject<T, E> *>(static_cast<TaskFrame *>(&child));
             if (promise->value.has_value() && promise->value->has_error()) {
@@ -199,10 +184,6 @@ private:
     std::vector<error_handler_fn> error_handlers;
 
     std::conditional_t<std::is_void_v<error_type>, std::type_identity<void>, std::vector<error_type>> errors;
-
-#if LIGHTER_ENABLE_EXCEPTIONS
-    std::vector<std::exception_ptr> exceptions;
-#endif
 };
 
 TaskGroup(EventLoop &) -> TaskGroup<>;

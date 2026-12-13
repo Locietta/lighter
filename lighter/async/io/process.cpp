@@ -5,6 +5,12 @@
 #include <tuple>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #endif
 
@@ -135,7 +141,7 @@ struct ProcessAwait : uv::AwaitOp<ProcessAwait> {
     bool await_ready() const noexcept { return false; }
 
     std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          std::source_location loc = std::source_location::current()) noexcept {
+                                          SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self) {
             return waiting;
         }

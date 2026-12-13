@@ -38,7 +38,6 @@ Request &Request::basic_auth(std::string username, std::string password) {
     return header("authorization", std::format("Basic {}", detail::base64_encode(std::format("{}:{}", username, password))));
 }
 
-#if defined(LIGHTER_USE_LOIA)
 Request &Request::json_text(loia::StrView body) { return set_json_text(loia::String(body)); }
 
 Request &Request::set_json_text(loia::String body) {
@@ -60,24 +59,6 @@ Request &Request::set_body(loia::String body) {
     body_text = std::move(body);
     return *this;
 }
-#else
-Request &Request::json_text(std::string body) {
-    body_text = std::move(body);
-    header("content-type", "application/json");
-    return *this;
-}
-
-Request &Request::form(std::vector<QueryParam> fields) {
-    body_text = detail::encode_pairs(fields);
-    header("content-type", "application/x-www-form-urlencoded");
-    return *this;
-}
-
-Request &Request::body(std::string body) {
-    body_text = std::move(body);
-    return *this;
-}
-#endif
 
 Task<Response, Error> Request::send() & {
     if (staged_error) {

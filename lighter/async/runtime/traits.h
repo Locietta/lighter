@@ -8,7 +8,6 @@
 #include <variant>
 
 #include <lighter/types.hpp>
-#include <lighter/utils/config.h>
 #include <lighter/utils/panic.h>
 #include <lighter/utils/type_match.h>
 #include <lighter/async/runtime/node.h>

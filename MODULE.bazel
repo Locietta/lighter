@@ -1,6 +1,6 @@
 module(name = "lighter")
 
-bazel_dep(name = "xclang", version = "23.1.6.1", dev_dependency = True)
+bazel_dep(name = "xclang", version = "23.1.7.1", dev_dependency = True)
 
 bazel_dep(name = "loia", version = "0.21.0")
 bazel_dep(name = "rules_cc", version = "0.2.28")

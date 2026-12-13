@@ -48,7 +48,7 @@ struct FsOp : uv::AwaitOp<FsOp<FsResult, Populate, Release>> {
     bool await_ready() const noexcept { return false; }
 
     std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          std::source_location loc = std::source_location::current()) noexcept {
+                                          SourceLocation loc = SourceLocation::current()) noexcept {
         return this->attach(waiting.promise(), loc);
     }
 

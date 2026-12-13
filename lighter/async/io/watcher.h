@@ -160,8 +160,7 @@ struct YieldAwaiter : IoOp {
     bool await_ready() const noexcept { return false; }
 
     template <typename Promise>
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<Promise> h,
-                                          std::source_location location = std::source_location::current()) noexcept {
+    std::coroutine_handle<> await_suspend(std::coroutine_handle<Promise> h, SourceLocation location = SourceLocation::current()) noexcept {
         return suspend(h.promise(), location);
     }
 
@@ -169,7 +168,7 @@ struct YieldAwaiter : IoOp {
 
 private:
     /// Enqueues on the loop's yield queue, then attaches. Defined in loop.cpp.
-    std::coroutine_handle<> suspend(AsyncNode &parent_node, std::source_location loc) noexcept;
+    std::coroutine_handle<> suspend(AsyncNode &parent_node, SourceLocation loc) noexcept;
 
     EventLoop *loop = nullptr;
 };

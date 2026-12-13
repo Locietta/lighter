@@ -131,8 +131,7 @@ struct StreamReadAwait : uv::AwaitOp<StreamReadAwait> {
     bool await_ready() const noexcept { return false; }
 
     template <typename Promise>
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<Promise> waiting,
-                                          std::source_location loc = std::source_location::current()) noexcept {
+    std::coroutine_handle<> await_suspend(std::coroutine_handle<Promise> waiting, SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self) {
             return waiting;
         }
@@ -237,8 +236,7 @@ struct StreamReadSomeAwait : uv::AwaitOp<StreamReadSomeAwait> {
     bool await_ready() const noexcept { return false; }
 
     template <typename Promise>
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<Promise> waiting,
-                                          std::source_location loc = std::source_location::current()) noexcept {
+    std::coroutine_handle<> await_suspend(std::coroutine_handle<Promise> waiting, SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self) {
             return waiting;
         }
@@ -321,7 +319,7 @@ struct StreamWriteAwait : uv::AwaitOp<StreamWriteAwait> {
     bool await_ready() const noexcept { return false; }
 
     std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          std::source_location loc = std::source_location::current()) noexcept {
+                                          SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self) {
             return waiting;
         }

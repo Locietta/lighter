@@ -76,10 +76,6 @@ Task<T, Error, Cancellation> with_timeout(Task<T, E, C> task, std::chrono::durat
         }
     }
 
-    // Guard value access with has_value() rather than relying on co_await
-    // fail()/cancel() making the rest unreachable - MSVC's coroutine codegen can
-    // fall through past a symmetric-transfer suspension. See the same guard in
-    // with_token() (vocab/cancellation.h).
     if (race.has_value()) {
         auto &&winner = *race;
         if (winner.index() != detail::k_timeout_timer_index) {

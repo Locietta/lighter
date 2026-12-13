@@ -1,7 +1,6 @@
 #pragma once
 
 #include <memory>
-#include <source_location>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -9,6 +8,7 @@
 #include <lighter/types.hpp>
 #include <lighter/utils/function.h>
 #include <lighter/utils/panic.h>
+#include <lighter/utils/source_location.h>
 #include <lighter/async/runtime/node.h>
 
 struct uv_loop_s;
@@ -160,7 +160,7 @@ struct EventLoop {
     /// Task alive until it has completed (typically until run() returns);
     /// destroying it earlier destroys a running coroutine frame.
     template <typename TaskT>
-    void schedule(TaskT &&task, std::source_location location = std::source_location::current()) {
+    void schedule(TaskT &&task, SourceLocation location = SourceLocation::current()) {
         LIGHTER_ASSERT(self != nullptr && task.h != nullptr && task.h.promise().state == AsyncNode::PENDING);
         auto &promise = task.h.promise();
         if constexpr (std::is_rvalue_reference_v<TaskT &&>) {
@@ -186,9 +186,9 @@ struct EventLoop {
 private:
     /// Starts a lifetime-bound background Task immediately so its owner can
     /// cancel it before run().
-    void start(AsyncNode &frame, std::source_location location = std::source_location::current());
+    void start(AsyncNode &frame, SourceLocation location = SourceLocation::current());
 
-    void schedule(AsyncNode &frame, std::source_location location);
+    void schedule(AsyncNode &frame, SourceLocation location);
 
     std::unique_ptr<Self> self;
 };

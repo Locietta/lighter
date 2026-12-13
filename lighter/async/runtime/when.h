@@ -52,7 +52,7 @@ public:
 
     template <typename Promise>
     std::coroutine_handle<> await_suspend(std::coroutine_handle<Promise> parent_handle,
-                                          std::source_location location = std::source_location::current()) noexcept {
+                                          SourceLocation location = SourceLocation::current()) noexcept {
         children.clear();
         children.reserve(sizeof...(Tasks));
         std::apply([&](auto &...ts) { (children.push_back(detail::node_from(ts)), ...); }, tasks);
@@ -60,8 +60,6 @@ public:
     }
 
     auto await_resume() -> result_type {
-        rethrow_if_propagated();
-
         // Errors outrank Cancellation: settle() never reports CANCELLED when a
         // child Error was recorded, even if an external cancel raced it.
         if constexpr (!std::is_void_v<error_type>) {
@@ -162,7 +160,7 @@ public:
 
     template <typename Promise>
     std::coroutine_handle<> await_suspend(std::coroutine_handle<Promise> parent_handle,
-                                          std::source_location location = std::source_location::current()) noexcept {
+                                          SourceLocation location = SourceLocation::current()) noexcept {
         children.clear();
         children.reserve(tasks.size());
         for (auto &task : tasks) {
@@ -172,8 +170,6 @@ public:
     }
 
     auto await_resume() -> result_type {
-        rethrow_if_propagated();
-
         // Errors outrank Cancellation - see the variadic overload.
         if constexpr (!std::is_void_v<error_type>) {
             if (first_error_child != AggregateOp::k_npos) {

@@ -1,9 +1,8 @@
 #pragma once
 
-#include <source_location>
-
 #include <lighter/types.hpp>
 #include <lighter/utils/panic.h>
+#include <lighter/utils/source_location.h>
 #include <lighter/async/runtime/node.h>
 #include <lighter/async/runtime/task.h>
 
@@ -25,7 +24,7 @@ struct SyncPrimitive {
 
     const Kind kind;
 
-    std::source_location location;
+    SourceLocation location;
 
     /// Appends a waiter to the end of the wait queue.
     void insert(WaitNode *link);
@@ -70,9 +69,7 @@ private:
 };
 
 struct Mutex : SyncPrimitive {
-    Mutex(std::source_location location = std::source_location::current()) : SyncPrimitive(SyncPrimitive::Kind::MUTEX) {
-        this->location = location;
-    }
+    Mutex(SourceLocation location = SourceLocation::current()) : SyncPrimitive(SyncPrimitive::Kind::MUTEX) { this->location = location; }
 
     Mutex(const Mutex &) = delete;
     Mutex &operator=(const Mutex &) = delete;
@@ -86,7 +83,7 @@ struct Mutex : SyncPrimitive {
         bool await_ready() noexcept { return owner->try_lock(); }
 
         template <typename Promise>
-        auto await_suspend(std::coroutine_handle<Promise> h, std::source_location location = std::source_location::current()) noexcept {
+        auto await_suspend(std::coroutine_handle<Promise> h, SourceLocation location = SourceLocation::current()) noexcept {
             owner->insert(this);
             return attach(h.promise(), location);
         }
@@ -131,7 +128,7 @@ private:
 };
 
 struct Semaphore : SyncPrimitive {
-    explicit Semaphore(isize initial = 0, std::source_location location = std::source_location::current())
+    explicit Semaphore(isize initial = 0, SourceLocation location = SourceLocation::current())
         : SyncPrimitive(SyncPrimitive::Kind::SEMAPHORE) {
         LIGHTER_ASSERT(initial >= 0);
         this->location = location;
@@ -153,7 +150,7 @@ struct Semaphore : SyncPrimitive {
         bool await_ready() noexcept { return owner->try_acquire(); }
 
         template <typename Promise>
-        auto await_suspend(std::coroutine_handle<Promise> h, std::source_location location = std::source_location::current()) noexcept {
+        auto await_suspend(std::coroutine_handle<Promise> h, SourceLocation location = SourceLocation::current()) noexcept {
             owner->insert(this);
             return attach(h.promise(), location);
         }
@@ -207,7 +204,7 @@ private:
 };
 
 struct Event : SyncPrimitive {
-    explicit Event(bool signaled = false, std::source_location location = std::source_location::current())
+    explicit Event(bool signaled = false, SourceLocation location = SourceLocation::current())
         : SyncPrimitive(SyncPrimitive::Kind::EVENT), signaled(signaled) {
         this->location = location;
     }
@@ -221,7 +218,7 @@ struct Event : SyncPrimitive {
         bool await_ready() noexcept { return owner->is_set(); }
 
         template <typename Promise>
-        auto await_suspend(std::coroutine_handle<Promise> h, std::source_location location = std::source_location::current()) noexcept {
+        auto await_suspend(std::coroutine_handle<Promise> h, SourceLocation location = SourceLocation::current()) noexcept {
             owner->insert(this);
             return attach(h.promise(), location);
         }
@@ -266,8 +263,7 @@ private:
 };
 
 struct ConditionVariable : SyncPrimitive {
-    ConditionVariable(std::source_location location = std::source_location::current())
-        : SyncPrimitive(SyncPrimitive::Kind::CONDITION_VARIABLE) {
+    ConditionVariable(SourceLocation location = SourceLocation::current()) : SyncPrimitive(SyncPrimitive::Kind::CONDITION_VARIABLE) {
         this->location = location;
     }
 
@@ -281,7 +277,7 @@ struct ConditionVariable : SyncPrimitive {
         bool await_ready() const noexcept { return false; }
 
         template <typename Promise>
-        auto await_suspend(std::coroutine_handle<Promise> h, std::source_location location = std::source_location::current()) noexcept {
+        auto await_suspend(std::coroutine_handle<Promise> h, SourceLocation location = SourceLocation::current()) noexcept {
             owner->insert(this);
             return attach(h.promise(), location);
         }

@@ -10,6 +10,12 @@
 #include <libproc.h>
 #include <mach/mach.h>
 #elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <psapi.h>
 #endif
@@ -130,6 +136,30 @@ Result<i32> priority(i32 pid) {
 }
 
 Error set_priority(i32 value, i32 pid) { return uv::os_setpriority(static_cast<uv_pid_t>(pid), value); }
+
+Result<loia::Vec<loia::Pair<loia::String, loia::String>>> os_environ() {
+    uv_env_item_t *items = nullptr;
+    i32 count = 0;
+    if (auto err = uv::os_environ(items, count)) {
+        return outcome_error(err);
+    }
+
+    struct Guard {
+        uv_env_item_t *p;
+        i32 n;
+
+        ~Guard() { uv::os_free_environ(p, n); }
+    } cleanup{items, count};
+
+    loia::Vec<loia::Pair<loia::String, loia::String>> result;
+    result.reserve(static_cast<usize>(count));
+    for (i32 i = 0; i < count; ++i) {
+        const char *name = items[i].name ? items[i].name : "";
+        const char *value = items[i].value ? items[i].value : "";
+        result.push_back(loia::Pair<loia::String, loia::String>{loia::String(name), loia::String(value)});
+    }
+    return result;
+}
 
 Result<ProcessStat> process(i32 pid) {
     bool is_self = (pid == 0);

@@ -1,7 +1,9 @@
 #include <concepts>
 #include <expected>
 #include <optional>
+#include <source_location>
 #include <span>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -11,10 +13,16 @@
 #include <lighter/async/runtime/task_group.h>
 #include <lighter/types.hpp>
 #include <lighter/utils/panic.h>
-#include <lighter/utils/type_traits.h>
+#include <lighter/utils/source_location.h>
+#include <lighter/utils/type_match.h>
 #include <lighter/utils/vector.h>
 
+import lighter.coroutine;
+
 namespace lighter::detail {
+
+static_assert(std::same_as<lighter::CoroutineHandle<>, std::coroutine_handle<>>);
+static_assert(std::is_trivially_copyable_v<lighter::SourceLocation>);
 
 static_assert(!is_specialization_of<std::optional, int>);
 static_assert(!is_specialization_of<std::optional, void>);
@@ -23,12 +31,6 @@ static_assert(!is_specialization_of<std::optional, const std::optional<int>>);
 static_assert(!is_specialization_of<std::optional, std::optional<int> &>);
 static_assert(!is_specialization_of<std::optional, std::expected<int, int>>);
 static_assert(is_specialization_of<std::expected, std::expected<int, int>>);
-static_assert(is_optional_v<std::optional<int>>);
-static_assert(is_optional_v<const std::optional<int> &>);
-static_assert(!is_optional_v<int>);
-static_assert(is_expected_v<std::expected<void, int>>);
-static_assert(is_expected_v<const std::expected<int, int> &&>);
-static_assert(!is_expected_v<std::optional<int>>);
 
 // pin the aggregation semantics the async result types depend on
 static_assert(is_task_v<Task<>>);
@@ -218,6 +220,15 @@ Task<> range_combinators(bool &ok) {
 }
 
 i32 run_all() {
+    const auto here = SourceLocation::current();
+    lighter::check(here.line > 0 && !std::string_view(here.file).empty(), "SourceLocation::current() must capture call site");
+    const auto std_here = std::source_location::current();
+    lighter::check(SourceLocation(std_here).line == std_here.line(), "SourceLocation must convert from std::source_location", std_here);
+    const lighter::CoroutineHandle<> empty_handle{};
+    const lighter::CoroutineHandle<> noop_handle = lighter::noop_coroutine();
+    lighter::check(empty_handle == nullptr && noop_handle != nullptr && empty_handle != noop_handle,
+                   "lighter.coroutine bridge must export coroutine handles, comparisons, and noop_coroutine");
+
     EventLoop loop;
 
     bool range_ok = false;

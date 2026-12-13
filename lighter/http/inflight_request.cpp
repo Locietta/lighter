@@ -402,6 +402,19 @@ bool InflightRequest::apply_timeout() noexcept {
     return easy_setopt(*this, CURLOPT_TIMEOUT_MS, static_cast<long>(timeout_ms));
 }
 
+bool InflightRequest::apply_max_response_bytes() noexcept {
+    if (!max_response_bytes_value) {
+        return true;
+    }
+
+    const auto limit = *max_response_bytes_value;
+    if (limit > static_cast<usize>((std::numeric_limits<curl_off_t>::max)())) {
+        return fail(Error::invalid_request("max response bytes exceeds libcurl size range"));
+    }
+
+    return easy_setopt(*this, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(limit));
+}
+
 bool InflightRequest::apply_curl_options() noexcept {
     for (const auto &option : curl_options) {
         if (auto err = option(easy.get()); !curl::ok(err)) {
@@ -422,7 +435,7 @@ bool InflightRequest::prepare() noexcept {
     }
 
     return apply_url() && apply_method() && apply_body() && apply_headers() && apply_cookies() && apply_user_agent() && apply_redirect() &&
-           apply_tls() && apply_proxy() && apply_timeout() && apply_curl_options();
+           apply_tls() && apply_proxy() && apply_timeout() && apply_max_response_bytes() && apply_curl_options();
 }
 
 bool InflightRequest::bind_runtime(void *opaque) noexcept {

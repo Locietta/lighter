@@ -10,6 +10,15 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#endif
+
 #include <uv.h>
 
 #include <lighter/types.hpp>
@@ -27,13 +36,7 @@
 #endif
 
 #if defined(NDEBUG)
-#if defined(_MSC_VER)
-#define ALWAYS_INLINE __forceinline
-#elif defined(__GNUC__) || defined(__clang__)
 #define ALWAYS_INLINE inline __attribute__((always_inline))
-#else
-#define ALWAYS_INLINE inline
-#endif
 #else
 #define ALWAYS_INLINE inline
 #endif
@@ -687,6 +690,10 @@ ALWAYS_INLINE Error os_tmpdir(char *buf, usize &size) noexcept {
     LIGHTER_ASSERT(buf != nullptr);
     return status_to_error(::uv_os_tmpdir(buf, &size));
 }
+
+ALWAYS_INLINE Error os_environ(uv_env_item_t *&items, i32 &count) noexcept { return status_to_error(::uv_os_environ(&items, &count)); }
+
+ALWAYS_INLINE void os_free_environ(uv_env_item_t *items, i32 count) noexcept { ::uv_os_free_environ(items, count); }
 
 ALWAYS_INLINE Error os_getpriority(uv_pid_t pid, i32 &priority) noexcept { return status_to_error(::uv_os_getpriority(pid, &priority)); }
 

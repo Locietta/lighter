@@ -1,5 +1,4 @@
 #include <memory>
-#include <source_location>
 
 #include <lighter/async/io/awaiter.h>
 #include <lighter/http/inflight_request.h>
@@ -83,7 +82,7 @@ struct RequestAwaiter : uv::AwaitOp<RequestAwaiter> {
     bool await_ready() const noexcept { return state->completed; }
 
     std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          std::source_location loc = std::source_location::current()) noexcept {
+                                          SourceLocation loc = SourceLocation::current()) noexcept {
         // Published only now: before attach() the op has no parent to resume,
         // yet start() drains completions and resumes other coroutines inline,
         // and those can finish this transfer too (complete() then only records

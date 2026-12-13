@@ -88,6 +88,11 @@ struct RequestSettings {
         return std::forward<decltype(self)>(self);
     }
 
+    decltype(auto) max_response_bytes(this auto &&self, usize limit) noexcept {
+        self.max_response_bytes_value = limit;
+        return std::forward<decltype(self)>(self);
+    }
+
     template <typename T>
     decltype(auto) curl_option(this auto &&self, CURLoption option, T &&value) {
         self.curl_options.push_back(detail::make_curl_option(option, std::forward<T>(value)));
@@ -152,6 +157,7 @@ protected:
     http::RedirectPolicy redirect_policy_value = http::RedirectPolicy::limited();
     http::TlsOptions tls_config{};
     std::optional<std::chrono::milliseconds> timeout_value{};
+    std::optional<usize> max_response_bytes_value{};
     std::vector<curl_option_hook> curl_options{};
     bool record_cookie_enabled = true;
     bool disable_proxy = false;

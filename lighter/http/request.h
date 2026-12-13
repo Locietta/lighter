@@ -13,10 +13,8 @@
 #include <lighter/async/runtime/task.h>
 #include <lighter/async/vocab/error.h>
 
-#if defined(LIGHTER_USE_LOIA)
 import loia.core;
 import loia.text;
-#endif
 
 namespace lighter::http::detail {
 
@@ -25,11 +23,7 @@ struct SharedResources;
 std::shared_ptr<SharedResources> make_shared_resources();
 CURLSH *shared_resources_handle(const SharedResources &shared) noexcept;
 
-#if defined(LIGHTER_USE_LOIA)
 using body_storage_t = loia::String;
-#else
-using body_storage_t = std::string;
-#endif
 
 } // namespace lighter::http::detail
 
@@ -69,7 +63,6 @@ struct Request : detail::RequestSettings {
     Request &method(std::string value);
     Request &bearer_auth(std::string token);
     Request &basic_auth(std::string username, std::string password);
-#if defined(LIGHTER_USE_LOIA)
     Request &json_text(loia::StrView body);
 
     template <std::same_as<loia::String> S>
@@ -85,15 +78,6 @@ struct Request : detail::RequestSettings {
     Request &body(S &&body) {
         return set_body(std::move(body));
     }
-#else
-    Request &json_text(std::string body);
-    Request &form(std::vector<QueryParam> fields);
-    Request &body(std::string body);
-#endif
-
-    /// Encode `value` as the JSON request body. Defined in <lighter/http/json.h>.
-    template <typename T>
-    Request &json(const T &value);
 
     Task<Response, Error> send() &;
     Task<Response, Error> send() &&;
@@ -108,10 +92,8 @@ private:
     friend struct detail::InflightRequest;
     void remember_error(Error err) noexcept;
     static Task<Response, Error> failed(Error err);
-#if defined(LIGHTER_USE_LOIA)
     Request &set_json_text(loia::String body);
     Request &set_body(loia::String body);
-#endif
 
     std::shared_ptr<detail::SharedResources> shared;
     EventLoop *dispatch_loop = nullptr;

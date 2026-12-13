@@ -1,12 +1,6 @@
 #include "node.h"
 
-#include <exception>
-#if LIGHTER_ENABLE_EXCEPTIONS
-#include <stdexcept>
-#endif
-#include <string>
 #include <utility>
-#include <vector>
 
 #include <lighter/utils/panic.h>
 #include <lighter/async/io/loop.h>
@@ -17,41 +11,10 @@ namespace lighter {
 
 namespace {
 
-#if LIGHTER_WORKAROUND_MSVC_COROUTINE_ASAN_UAF
-thread_local std::vector<std::coroutine_handle<>> pending_frame_destroys;
-#endif
-
-#if LIGHTER_WORKAROUND_MSVC_COROUTINE_ASAN_UAF
-void drain_pending_destroys() {
-    while (!pending_frame_destroys.empty()) {
-        auto queued = std::move(pending_frame_destroys);
-        pending_frame_destroys.clear();
-        for (auto handle : queued) {
-            LIGHTER_ASSERT(handle != nullptr);
-            handle.destroy();
-        }
-    }
-}
-#endif
-
 /// A detached root Task failed and nothing can observe it: it has no parent,
-/// and nobody holds the Task object to call result(). Like an exception
-/// escaping a std::thread, that is fatal rather than silently dropped.
+/// and nobody holds the Task object to call result(). That is fatal rather than
+/// silently dropped.
 [[noreturn]] void panic_unobserved_failure(const TaskFrame &frame) noexcept {
-#if LIGHTER_ENABLE_EXCEPTIONS
-    if (frame.propagated_exception) {
-        std::string message = "a detached Task failed and nothing observed it";
-        try {
-            std::rethrow_exception(frame.propagated_exception);
-        } catch (const std::exception &error) {
-            message += ": ";
-            message += error.what();
-        } catch (...) {
-            message += ": non-standard exception";
-        }
-        lighter::panic(message, frame.location);
-    }
-#endif
     lighter::panic("a detached Task failed and nothing observed it: it returned an Error", frame.location);
 }
 
@@ -68,9 +31,6 @@ void AsyncNode::resume_and_drain(std::coroutine_handle<> handle) {
     }
 
     handle.resume();
-#if LIGHTER_WORKAROUND_MSVC_COROUTINE_ASAN_UAF
-    drain_pending_destroys();
-#endif
 
     if (outermost && EventLoop::has_current()) {
         EventLoop::current().drain_deferred();
@@ -226,9 +186,6 @@ void AsyncNode::resume() {
         }
         f->mark_executing();
         f->handle().resume();
-#if LIGHTER_WORKAROUND_MSVC_COROUTINE_ASAN_UAF
-        drain_pending_destroys();
-#endif
     }
 }
 
@@ -301,7 +258,7 @@ std::coroutine_handle<> AsyncNode::attach_cancelled(TaskFrame &parent) {
 /// next suspension point instead of finalizing a frame that is live on the
 /// stack. Aggregates must keep using attach(): they link every child first
 /// and resume them afterwards through resume(), which marks executing itself.
-std::coroutine_handle<> AsyncNode::start(AsyncNode &parent_node, std::source_location loc) {
+std::coroutine_handle<> AsyncNode::start(AsyncNode &parent_node, SourceLocation loc) {
     auto next = attach(parent_node, loc);
     if (kind == NodeKind::TASK) {
         auto *self = static_cast<TaskFrame *>(this);
@@ -318,7 +275,7 @@ std::coroutine_handle<> AsyncNode::start(AsyncNode &parent_node, std::source_loc
 /// to RUNNING and returns the coroutine handle (ready to resume).
 /// For transient nodes (WaitNode, IoOp), records the parent
 /// and returns noop_coroutine (resumed later by Event/complete).
-std::coroutine_handle<> AsyncNode::attach(AsyncNode &parent_node, std::source_location loc) {
+std::coroutine_handle<> AsyncNode::attach(AsyncNode &parent_node, SourceLocation loc) {
     this->location = loc;
 
     if (parent_node.is_task_frame() && parent_node.state == CANCELLED) {
@@ -368,11 +325,7 @@ std::coroutine_handle<> AsyncNode::finalize() {
                     if (self->state == FAILED) {
                         panic_unobserved_failure(*self);
                     }
-#if LIGHTER_WORKAROUND_MSVC_COROUTINE_ASAN_UAF
-                    pending_frame_destroys.push_back(self->handle());
-#else
                     self->handle().destroy();
-#endif
                 }
                 return std::noop_coroutine();
             }
@@ -448,9 +401,6 @@ std::coroutine_handle<> AsyncNode::on_child_complete(AsyncNode &child) {
             if (child.state == FAILED) {
                 if (self->first_error_child == AggregateOp::k_npos) {
                     self->first_error_child = self->find_child_index(child);
-#if LIGHTER_ENABLE_EXCEPTIONS
-                    self->propagated_exception = child.propagated_exception;
-#endif
                     // An Error upgrades any earlier decision.
                     self->decide(AggregateOp::Decision::FAILURE);
                 }
@@ -509,11 +459,7 @@ std::coroutine_handle<> AsyncNode::on_child_complete(AsyncNode &child) {
                 self->children[self->find_child_index(child)] = nullptr;
                 self->reclaimed += 1;
                 auto handle = static_cast<TaskFrame &>(child).handle();
-#if LIGHTER_WORKAROUND_MSVC_COROUTINE_ASAN_UAF
-                pending_frame_destroys.push_back(handle);
-#else
                 handle.destroy();
-#endif
             }
 
             self->pending -= 1;
@@ -531,13 +477,7 @@ std::coroutine_handle<> AsyncNode::on_child_complete(AsyncNode &child) {
 
 namespace detail {
 
-[[noreturn]] void fail_empty_when_any_range() {
-#if LIGHTER_ENABLE_EXCEPTIONS
-    throw std::invalid_argument("WhenAny(range) requires a non-empty range");
-#else
-    lighter::panic("WhenAny(range) requires a non-empty range");
-#endif
-}
+[[noreturn]] void fail_empty_when_any_range() { lighter::panic("WhenAny(range) requires a non-empty range"); }
 
 } // namespace detail
 

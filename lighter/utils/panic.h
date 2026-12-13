@@ -1,22 +1,23 @@
 #pragma once
 
-#include <source_location>
 #include <string_view>
+
+#include <lighter/utils/source_location.h>
 
 namespace lighter {
 
-[[noreturn]] void panic(std::string_view message, std::source_location location = std::source_location::current()) noexcept;
+[[noreturn]] void panic(std::string_view message, SourceLocation location = SourceLocation::current()) noexcept;
 
 using PanicHook = void (*)() noexcept;
 
 /// Installs a process-wide hook that runs once, before the diagnostic is
-/// printed, when the process panics, violates an enforced contract, or
-/// terminates. It exists for last-chance cleanup that must precede the abort,
-/// such as restoring a raw-mode terminal so the diagnostic is readable. A null
-/// hook removes the current one. Returns the previous hook.
+/// printed, when the process panics or terminates. It exists for last-chance
+/// cleanup that must precede the abort, such as restoring a raw-mode terminal
+/// so the diagnostic is readable. A null hook removes the current one. Returns
+/// the previous hook.
 PanicHook set_panic_hook(PanicHook hook) noexcept;
 
-inline void check(bool condition, std::string_view message, std::source_location location = std::source_location::current()) noexcept {
+inline void check(bool condition, std::string_view message, SourceLocation location = SourceLocation::current()) noexcept {
     if (!condition) [[unlikely]] {
         lighter::panic(message, location);
     }
@@ -25,7 +26,6 @@ inline void check(bool condition, std::string_view message, std::source_location
 } // namespace lighter
 
 // Check programmer obligations without evaluating their predicates in optimized builds.
-// The xmake development profile sets NDEBUG too, so it opts in explicitly.
 #ifndef LIGHTER_ENABLE_ASSERTIONS
 #ifdef NDEBUG
 #define LIGHTER_ENABLE_ASSERTIONS 0

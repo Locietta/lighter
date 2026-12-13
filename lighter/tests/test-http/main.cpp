@@ -8,15 +8,11 @@
 #include <lighter/async/io/stream.h>
 #include <lighter/async/runtime/task.h>
 #include <lighter/http/http.h>
-#if defined(LIGHTER_USE_LOIA)
 #include <lighter/http/inflight_request.h>
-#endif
 #include <lighter/utils/panic.h>
 
-#if defined(LIGHTER_USE_LOIA)
 import loia.core;
 import loia.text;
-#endif
 
 namespace {
 
@@ -69,7 +65,6 @@ lighter::Task<> make_request(lighter::i32 port) {
                    "HTTP client did not parse response headers case-insensitively");
 }
 
-#if defined(LIGHTER_USE_LOIA)
 void check_loia_string_body_semantics(lighter::EventLoop &loop) {
     lighter::http::Client client;
 
@@ -208,7 +203,48 @@ lighter::Task<> send_loia_binary_post(lighter::i32 port, loia::String payload) {
     lighter::check(static_cast<bool>(result), result ? std::string() : result.error().message());
     lighter::check(result->status == 200 && result->text() == "ok", "HTTP binary POST returned an unexpected response");
 }
-#endif
+
+lighter::Task<> serve_fixed_body(lighter::Tcp::Acceptor listener, std::string body) {
+    auto accepted = co_await listener.accept();
+    lighter::check(static_cast<bool>(accepted), "failed to accept the max_response_bytes test connection");
+    listener = {};
+
+    auto connection = std::move(*accepted);
+    std::string request;
+    while (!request.contains("\r\n\r\n")) {
+        auto chunk = co_await connection.read();
+        lighter::check(chunk && !chunk->empty(), "failed to read the max_response_bytes test request");
+        request.append(*chunk);
+    }
+
+    const std::string response = "HTTP/1.1 200 OK\r\n"
+                                 "Content-Type: text/plain\r\n"
+                                 "Content-Length: " +
+                                 std::to_string(body.size()) +
+                                 "\r\n"
+                                 "Connection: close\r\n"
+                                 "\r\n" +
+                                 body;
+    // The client may close early once Content-Length exceeds max_response_bytes.
+    std::ignore = co_await connection.write(std::span(response.data(), response.size()));
+    connection = {};
+}
+
+lighter::Task<> check_max_response_bytes_request(lighter::i32 port, lighter::usize limit, bool expect_ok, std::string expected_body) {
+    lighter::http::Client client;
+    auto request = client.on().get("http://127.0.0.1:" + std::to_string(port) + "/sized");
+    request.max_response_bytes(limit);
+    auto result = co_await std::move(request).send();
+    if (expect_ok) {
+        lighter::check(static_cast<bool>(result), result ? std::string() : result.error().message());
+        lighter::check(result->status == 200 && result->text() == expected_body,
+                       "response within max_response_bytes must succeed with full body");
+    } else {
+        lighter::check(result.has_error(), "response exceeding max_response_bytes must fail");
+        lighter::check(result.error().kind == lighter::http::ErrorKind::CURL && result.error().curl_code == CURLE_FILESIZE_EXCEEDED,
+                       "max_response_bytes overflow must report CURLE_FILESIZE_EXCEEDED");
+    }
+}
 
 } // namespace
 
@@ -233,7 +269,6 @@ int main() {
     std::ignore = server.value();
     std::ignore = client.value();
 
-#if defined(LIGHTER_USE_LOIA)
     check_loia_string_body_semantics(loop);
 
     {
@@ -278,7 +313,38 @@ int main() {
         std::ignore = bin_server.value();
         std::ignore = bin_client.value();
     }
-#endif
+
+    {
+        auto ok_listener = lighter::Tcp::listen("127.0.0.1", 0, {}, loop);
+        lighter::check(static_cast<bool>(ok_listener), "failed to create the max_response_bytes ok listener");
+        auto ok_port = lighter::Tcp::local_port(*ok_listener);
+        lighter::check(static_cast<bool>(ok_port), "failed to query the max_response_bytes ok listener port");
+
+        auto ok_server = serve_fixed_body(std::move(*ok_listener), "1234567890");
+        auto ok_client = check_max_response_bytes_request(*ok_port, 10, true, "1234567890");
+        loop.schedule(ok_server);
+        loop.schedule(ok_client);
+        loop.run();
+
+        std::ignore = ok_server.value();
+        std::ignore = ok_client.value();
+    }
+
+    {
+        auto over_listener = lighter::Tcp::listen("127.0.0.1", 0, {}, loop);
+        lighter::check(static_cast<bool>(over_listener), "failed to create the max_response_bytes overflow listener");
+        auto over_port = lighter::Tcp::local_port(*over_listener);
+        lighter::check(static_cast<bool>(over_port), "failed to query the max_response_bytes overflow listener port");
+
+        auto over_server = serve_fixed_body(std::move(*over_listener), "12345678901");
+        auto over_client = check_max_response_bytes_request(*over_port, 10, false, {});
+        loop.schedule(over_server);
+        loop.schedule(over_client);
+        loop.run();
+
+        std::ignore = over_server.value();
+        std::ignore = over_client.value();
+    }
 
     return 0;
 }

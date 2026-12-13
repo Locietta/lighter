@@ -102,6 +102,7 @@ private:
     bool apply_tls() noexcept;
     bool apply_proxy() noexcept;
     bool apply_timeout() noexcept;
+    bool apply_max_response_bytes() noexcept;
     bool apply_curl_options() noexcept;
 };
 

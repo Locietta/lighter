@@ -190,7 +190,7 @@ struct UdpRecvAwait : uv::AwaitOp<UdpRecvAwait> {
     bool await_ready() const noexcept { return false; }
 
     std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          std::source_location loc = std::source_location::current()) noexcept {
+                                          SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self) {
             return waiting;
         }
@@ -266,7 +266,7 @@ struct UdpSendAwait : uv::AwaitOp<UdpSendAwait> {
     bool await_ready() const noexcept { return false; }
 
     std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          std::source_location loc = std::source_location::current()) noexcept {
+                                          SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self) {
             result = Error::k_invalid_argument;
             return waiting;

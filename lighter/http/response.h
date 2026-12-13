@@ -26,10 +26,6 @@ struct Response {
 
     std::string text_copy() const;
 
-    /// Decode the response body as JSON. Defined in <lighter/http/json.h>.
-    template <typename T>
-    Outcome<T, Error, void> json() const;
-
     std::optional<std::string_view> header_value(std::string_view name) const noexcept;
 };
 

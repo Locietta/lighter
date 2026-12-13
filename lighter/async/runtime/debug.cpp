@@ -59,13 +59,13 @@ static std::string_view basename(const char *path) {
 }
 
 static void emit_async_node(const AsyncNode *node, std::string &out) {
-    auto file = basename(node->location.file_name());
+    auto file = basename(node->location.file);
     std::string label;
     if (!file.empty()) {
         label = std::format(R"({}
 {}
 {}:{})",
-                            label_of(node->kind), label_of(node->state), file, node->location.line());
+                            label_of(node->kind), label_of(node->state), file, node->location.line);
     } else {
         label = std::format(R"({}
 {})",
@@ -99,12 +99,12 @@ static void emit_async_node(const AsyncNode *node, std::string &out) {
 }
 
 static void emit_sync_node(const SyncPrimitive *resource, std::string &out) {
-    auto file = basename(resource->location.file_name());
+    auto file = basename(resource->location.file);
     std::string label;
     if (!file.empty()) {
         label = std::format(R"({}
 {}:{})",
-                            label_of(resource->kind), file, resource->location.line());
+                            label_of(resource->kind), file, resource->location.line);
     } else {
         label = std::format("{}", label_of(resource->kind));
     }

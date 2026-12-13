@@ -172,7 +172,7 @@ void each(uv_idle_t *idle) {
     }
 }
 
-void EventLoop::schedule(AsyncNode &frame, std::source_location loc) {
+void EventLoop::schedule(AsyncNode &frame, SourceLocation loc) {
     LIGHTER_ASSERT(self != nullptr && frame.state == AsyncNode::PENDING);
     frame.state = AsyncNode::RUNNING;
     frame.location = loc;
@@ -184,7 +184,7 @@ void EventLoop::schedule(AsyncNode &frame, std::source_location loc) {
     loop->tasks.push_back(&frame);
 }
 
-void EventLoop::start(AsyncNode &frame, std::source_location loc) {
+void EventLoop::start(AsyncNode &frame, SourceLocation loc) {
     LIGHTER_ASSERT(self != nullptr && frame.state == AsyncNode::PENDING);
     frame.state = AsyncNode::RUNNING;
     frame.location = loc;
@@ -235,7 +235,7 @@ YieldAwaiter::YieldAwaiter(EventLoop &loop) noexcept : loop(&loop) {
     action = +[](IoOp *) {};
 }
 
-std::coroutine_handle<> YieldAwaiter::suspend(AsyncNode &parent_node, std::source_location loc) noexcept {
+std::coroutine_handle<> YieldAwaiter::suspend(AsyncNode &parent_node, SourceLocation loc) noexcept {
     auto *self = loop->operator->();
 
     // Enqueue before attach: when the parent is already cancelled, attach's

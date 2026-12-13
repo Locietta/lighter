@@ -3,15 +3,13 @@
 #include <concepts>
 #include <coroutine>
 #include <cstdlib>
-#include <exception>
 #include <optional>
-#include <source_location>
 #include <tuple>
 #include <type_traits>
 #include <utility>
 
-#include <lighter/utils/config.h>
 #include <lighter/utils/panic.h>
+#include <lighter/utils/source_location.h>
 #include <lighter/async/io/loop.h>
 #include <lighter/async/runtime/node.h>
 #include <lighter/async/vocab/awaitable.h>
@@ -67,26 +65,7 @@ struct PromiseResult<void, E, C> {
 // ============================================================================
 
 struct PromiseException {
-#if LIGHTER_ENABLE_EXCEPTIONS
-    bool has_exception() const noexcept { return exception != nullptr; }
-
-    std::exception_ptr get_exception() const noexcept { return exception; }
-
-    void unhandled_exception() noexcept { this->exception = std::current_exception(); }
-
-    void rethrow_if_exception() {
-        if (this->exception) {
-            std::rethrow_exception(this->exception);
-        }
-    }
-
-protected:
-    std::exception_ptr exception{nullptr};
-#else
     [[noreturn]] void unhandled_exception() noexcept { std::abort(); }
-
-    void rethrow_if_exception() {}
-#endif
 };
 
 struct TransitionAwait {
@@ -103,16 +82,8 @@ struct TransitionAwait {
             }
             LIGHTER_ASSERT(promise.state == AsyncNode::RUNNING || promise.state == AsyncNode::CANCELLED);
             // Real errors outrank Cancellation (trio semantics): a Task that
-            // fails or throws after being cancelled still reports the Error.
-            // Only a normal completion of a cancelled Task finalizes as
-            // CANCELLED.
-#if LIGHTER_ENABLE_EXCEPTIONS
-            if (promise.has_exception()) {
-                promise.state = AsyncNode::FAILED;
-                promise.propagated_exception = promise.get_exception();
-                return promise.finalize();
-            }
-#endif
+            // fails after being cancelled still reports the Error. Only a normal
+            // completion of a cancelled Task finalizes as CANCELLED.
             if (promise.has_error_result()) {
                 promise.state = AsyncNode::FAILED;
             } else if (promise.state != AsyncNode::CANCELLED) {
@@ -211,9 +182,6 @@ struct OrFailProxy {
 /// while an OrFailTaskAwait is active. Bypasses normal parent resumption
 /// by writing the child's Error directly into the parent promise and
 /// transitioning the parent to FINISHED/FAILED.
-///
-/// If the child threw an exception instead, clears the hook and lets the
-/// parent resume normally so await_resume can rethrow via rethrow_if_exception.
 template <typename ParentPromise, typename ParentError, typename ChildTask>
 std::coroutine_handle<> propagate_fail(AsyncNode &child_node, AsyncNode &parent_node) {
     auto *child = static_cast<typename ChildTask::promise_type *>(&child_node);
@@ -222,13 +190,6 @@ std::coroutine_handle<> propagate_fail(AsyncNode &child_node, AsyncNode &parent_
     auto *parent_task = static_cast<TaskFrame *>(&parent_node);
 
     child_task->clear_error_hook();
-
-#if LIGHTER_ENABLE_EXCEPTIONS
-    // Exception: let parent resume normally; await_resume will rethrow.
-    if (child->propagated_exception) {
-        return parent_task->handle();
-    }
-#endif
 
     // Error: move into parent and short-circuit to FINISHED.
     LIGHTER_ASSERT(child->value.has_value() && child->value->has_error());
@@ -247,7 +208,7 @@ struct OrFailTaskAwait {
 
     bool await_ready() noexcept { return inner.await_ready(); }
 
-    auto await_suspend(std::coroutine_handle<ParentPromise> h, std::source_location location = std::source_location::current()) noexcept {
+    auto await_suspend(std::coroutine_handle<ParentPromise> h, SourceLocation location = SourceLocation::current()) noexcept {
         inner.awaitee.h.promise().set_error_hook(&propagate_fail<ParentPromise, ParentError, ChildTask>);
         return inner.await_suspend(h, location);
     }
@@ -367,13 +328,12 @@ struct Task {
         bool await_ready() noexcept { return false; }
 
         template <typename Promise>
-        auto await_suspend(std::coroutine_handle<Promise> h, std::source_location location = std::source_location::current()) noexcept {
+        auto await_suspend(std::coroutine_handle<Promise> h, SourceLocation location = SourceLocation::current()) noexcept {
             return awaitee.h.promise().start(h.promise(), location);
         }
 
         auto await_resume() {
             auto &promise = awaitee.h.promise();
-            promise.rethrow_if_exception();
 
             if constexpr (std::is_void_v<E> && std::is_void_v<C>) {
                 if (promise.state != AsyncNode::FINISHED) {
@@ -463,7 +423,6 @@ struct Task {
     [[nodiscard]] result_type result() {
         LIGHTER_ASSERT(h != nullptr && h.promise().is_terminal() && (!h.promise().is_cancelled() || !std::is_void_v<C>) );
         auto &&promise = h.promise();
-        promise.rethrow_if_exception();
         if constexpr (std::is_void_v<E> && std::is_void_v<C>) {
             if constexpr (!std::is_void_v<T>) {
                 LIGHTER_ASSERT(promise.value.has_value());
@@ -482,7 +441,6 @@ struct Task {
     [[nodiscard]] value_result_type value() {
         LIGHTER_ASSERT(h != nullptr && h.promise().is_terminal());
         auto &&promise = h.promise();
-        promise.rethrow_if_exception();
         if constexpr (std::is_void_v<E>) {
             if constexpr (!std::is_void_v<T>) {
                 if (promise.value.has_value()) {

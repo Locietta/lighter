@@ -78,7 +78,7 @@ struct AcceptAwait : uv::AwaitOp<AcceptAwait<Stream>> {
     bool await_ready() const noexcept { return false; }
 
     std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          std::source_location loc = std::source_location::current()) noexcept {
+                                          SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self) {
             return waiting;
         }
@@ -217,7 +217,7 @@ struct ConnectAwait : uv::AwaitOp<ConnectAwait<Stream>> {
     bool await_ready() const noexcept { return false; }
 
     std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          std::source_location loc = std::source_location::current()) noexcept {
+                                          SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self || !ready) {
             return waiting;
         }

@@ -3,14 +3,12 @@
 #include <algorithm>
 #include <coroutine>
 #include <cstdlib>
-#include <exception>
 #include <limits>
-#include <source_location>
 #include <vector>
 
 #include <lighter/types.hpp>
-#include <lighter/utils/config.h>
 #include <lighter/utils/panic.h>
+#include <lighter/utils/source_location.h>
 
 namespace lighter {
 
@@ -64,7 +62,7 @@ struct AsyncNode {
 
     State state = PENDING;
 
-    std::source_location location;
+    SourceLocation location;
 
     bool is_task_frame() const noexcept { return kind == NodeKind::TASK; }
 
@@ -89,11 +87,11 @@ struct AsyncNode {
 
     void resume();
 
-    std::coroutine_handle<> attach(AsyncNode &parent, std::source_location location);
+    std::coroutine_handle<> attach(AsyncNode &parent, SourceLocation location);
 
     /// attach() plus the executing marker, for callers that resume the
     /// returned handle directly (Task::Awaiter, TaskGroup::spawn).
-    std::coroutine_handle<> start(AsyncNode &parent, std::source_location location);
+    std::coroutine_handle<> start(AsyncNode &parent, SourceLocation location);
 
     std::coroutine_handle<> finalize();
 
@@ -110,11 +108,6 @@ public:
 
 protected:
     explicit AsyncNode(NodeKind k) : kind(k) {}
-
-#if LIGHTER_ENABLE_EXCEPTIONS
-public:
-    std::exception_ptr propagated_exception;
-#endif
 };
 
 struct TaskFrame : AsyncNode {
@@ -328,15 +321,6 @@ protected:
         return static_cast<usize>(it - children.begin());
     }
 
-    /// Rethrows the propagated exception if one was captured from a failed child.
-    void rethrow_if_propagated() {
-#if LIGHTER_ENABLE_EXCEPTIONS
-        if (propagated_exception) {
-            std::rethrow_exception(propagated_exception);
-        }
-#endif
-    }
-
     /// Settles if all children completed, no pins are held, and a parent is
     /// attached (a TaskGroup settles only after join()). Returns the
     /// coroutine to resume, or noop.
@@ -345,7 +329,7 @@ protected:
     /// Delivers the final Outcome to the parent. Runs exactly once.
     std::coroutine_handle<> settle() noexcept;
 
-    std::coroutine_handle<> arm_and_resume(AsyncNode &parent_node, std::source_location loc) noexcept {
+    std::coroutine_handle<> arm_and_resume(AsyncNode &parent_node, SourceLocation loc) noexcept {
         LIGHTER_ASSERT(parent_node.is_task_frame());
 
         this->location = loc;
@@ -368,9 +352,6 @@ protected:
         first_cancel_child = k_npos;
         decision = Decision::NONE;
         settled = false;
-#if LIGHTER_ENABLE_EXCEPTIONS
-        propagated_exception = nullptr;
-#endif
         state = RUNNING;
 
         {

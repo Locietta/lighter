@@ -136,10 +136,6 @@ Task<T, E, Cancellation> with_token(Task<T, E, C> inner_task, Tokens... tokens) 
         }
     }
 
-    // guard value access with has_value() rather than relying on
-    // co_await cancel() making subsequent code unreachable - MSVC's
-    // coroutine codegen can fall through past a symmetric-transfer
-    // suspension, reaching the dereference on a cancelled Outcome.
     if constexpr (!std::is_void_v<T>) {
         if (race_result.has_value()) {
             co_return std::move(std::get<0>(*race_result));
