@@ -2,7 +2,7 @@ This is "lighter", a C++23 async infrastructure library (coroutine runtime on li
 
 Check `docs/dev/code-style-guide.md` and `docs/dev/compiler-workarounds.md`.
 
-Pixi (`pixi.toml`) manages `bazelisk`, C ABI dependencies (`libuv`, `libcurl`), and formatters:
+Pixi (`pixi.toml`) manages dev tools only (`bazelisk`, `python`, formatters); all C/C++ build and runtime dependencies (`loia`, `libuv`, `curl`, `nghttp2`, `zlib`, `mbedtls`) are hermetic Bzlmod modules:
 
 - `pixi run build`: build all targets (`//:core`, `//:async`, `//:http`, tests)
 - `pixi run test-all`: run all C++23 module tests

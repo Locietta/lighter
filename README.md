@@ -36,7 +36,7 @@ Then declare the dependencies in your root `MODULE.bazel`:
 ```starlark
 bazel_dep(name = "xclang", version = "23.1.7.1", dev_dependency = True)
 bazel_dep(name = "loia", version = "0.23.0")
-bazel_dep(name = "lighter", version = "0.6.0")
+bazel_dep(name = "lighter", version = "0.7.0")
 ```
 
 To test against an unreleased local checkout, add `local_path_override(module_name = "lighter", path = "../lighter")`.
@@ -46,17 +46,14 @@ in the **root** project. Build consumers with `cc_module_binary`,
 `cc_module_library` or `cc_module_test` from `@loia//bazel:cc_modules.bzl`.
 Compile the whole dependency graph with `-std=c++23 -fno-exceptions -fno-rtti`.
 
-Bazel imports the C libraries from the active Pixi environment. Set
-`LIGHTER_C_PREFIX` to override `CONDA_PREFIX`, for example when cross-compiling.
-Supply the target's libuv and libcurl headers under `include/` and their
-import or shared libraries under `lib/`. Windows also accepts a Pixi prefix
-with a `Library/` subdirectory. Keep the matching DLLs on `PATH` or shared
-libraries on the Linux loader path when running the binaries.
+All C/C++ dependencies (`libuv`, `libcurl`, `nghttp2`, `zlib`, and `mbedtls` on POSIX;
+native Schannel on Windows) are statically linked hermetic Bazel modules — no external
+shared libraries or `LD_LIBRARY_PATH` setup is needed.
 
 ## Working on lighter itself
 
 [.bazelversion](.bazelversion) selects Bazel 9.3.2, and Pixi provides `bazelisk`
-alongside `libuv` and `libcurl`.
+and dev/formatting tools.
 
 ```powershell
 pixi run build
@@ -65,11 +62,9 @@ pixi run test-release
 pixi run test-sanitize
 ```
 
-On Linux, run `pixi shell`, then `export LD_LIBRARY_PATH="$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"`
-and use the same Bazel tasks. The sanitizer configuration enables
-ASan and UBSan. To cross-build from Windows, use `bazelisk build
---platforms=@xclang//platforms:x86_64-unknown-linux-gnu //:all` with a Linux
-`LIGHTER_C_PREFIX` and run the resulting tests on Linux.
+The sanitizer configuration enables ASan and UBSan. To cross-build from Windows
+for Linux, run `pixi run bazelisk build --platforms=@xclang//platforms:x86_64-unknown-linux-gnu //:all`
+and run the resulting self-contained binaries on Linux.
 
 Code style is described in [docs/dev/code-style-guide.md](docs/dev/code-style-guide.md).
 

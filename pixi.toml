@@ -3,7 +3,7 @@ authors = ["Locietta <locietta@gmail.com>"]
 channels = ["conda-forge"]
 name = "lighter"
 platforms = ["win-64", "linux-64"]
-version = "0.6.0"
+version = "0.7.0"
 
 [tasks]
 setup-hooks = "python scripts/setup_hooks.py"
@@ -21,6 +21,3 @@ clang-format = "==22.1.8"
 ruff = "==0.16.1"
 prettier = "==3.9.3"
 taplo = "==0.10.0"
-# C dependencies. These supply headers, link inputs and test runtimes for Bazel.
-libuv = ">=1.52.1,<2"
-libcurl = ">=8.21.0,<9"

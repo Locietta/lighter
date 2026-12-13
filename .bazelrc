@@ -1,4 +1,5 @@
 common --enable_platform_specific_config
+common --registry=https://raw.githubusercontent.com/Locietta/bazel-registry/main
 common --registry=https://raw.githubusercontent.com/engrave-music/bazel-registry/main
 common --registry=https://bcr.bazel.build/
 common --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
@@ -9,6 +10,4 @@ build:release -c opt
 build:asan -c fastbuild --strip=never --copt=-O1 --copt=-gline-tables-only --features=asan --features=ubsan
 test --test_output=errors
 test:asan --test_env=ASAN_OPTIONS=halt_on_error=1 --test_env=UBSAN_OPTIONS=halt_on_error=1
-test:windows --test_env=PATH
-test:linux --test_env=LD_LIBRARY_PATH
 try-import %workspace%/user.bazelrc

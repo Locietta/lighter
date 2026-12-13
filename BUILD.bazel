@@ -21,7 +21,7 @@ cc_module_library(
     ],
     copts = _COPTS,
     impl_copts = ["-nostdinc++"],
-    implementation_deps = ["@lighter_native//:uv"],
+    implementation_deps = ["@libuv//:libuv"],
     interface = "lighter/core.cppm",
     interface_copts = _STRICT,
     module_name = "lighter.core",
@@ -44,7 +44,7 @@ cc_module_library(
     visibility = ["//visibility:private"],
     deps = [
         ":core",
-        "@lighter_native//:uv",
+        "@libuv//:libuv",
         "@loia//:containers_hash",
         "@loia//:core",
         "@loia//:mem",
@@ -62,7 +62,7 @@ cc_module_library(
     impl_copts = ["-nostdinc++"],
     implementation_deps = [
         ":uv_internal",
-        "@lighter_native//:uv",
+        "@libuv//:libuv",
         "@loia//:containers_hash",
     ],
     interface = "lighter/async/async.cppm",
@@ -104,7 +104,7 @@ cc_module_library(
     visibility = ["//visibility:private"],
     deps = [
         ":core",
-        "@lighter_native//:curl",
+        "@curl//:curl",
         "@loia//:core",
         "@loia//:mem",
         "@loia//:text",
@@ -119,8 +119,8 @@ cc_module_library(
     implementation_deps = [
         ":curl_internal",
         ":uv_internal",
-        "@lighter_native//:curl",
-        "@lighter_native//:uv",
+        "@curl//:curl",
+        "@libuv//:libuv",
         "@loia//:containers_hash",
         "@loia//:sys",
     ],

@@ -68,12 +68,7 @@ jobs:
           REPO_CACHE: ${{ runner.temp }}/bazel-repo
         run: |
           extra_args=()
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            if [ "${{ matrix.config }}" = "asan" ]; then
-              extra_args+=(--test_env=ASAN_OPTIONS=detect_leaks=1:halt_on_error=1)
-            fi
-            pixi run bash -c 'cache=$1; cfg=$2; shift 2; export LD_LIBRARY_PATH="$CONDA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; exec bazelisk test --repository_cache="$cache" --config="$cfg" "$@" //:all' \
-              _ "$REPO_CACHE" "${{ matrix.config }}" "${extra_args[@]}"
-          else
-            pixi run bazelisk test --repository_cache="$REPO_CACHE" --config=${{ matrix.config }} //:all
+          if [ "${{ runner.os }}" = "Linux" ] && [ "${{ matrix.config }}" = "asan" ]; then
+            extra_args+=(--test_env=ASAN_OPTIONS=detect_leaks=1:halt_on_error=1)
           fi
+          pixi run bazelisk test --repository_cache="$REPO_CACHE" --config=${{ matrix.config }} "${extra_args[@]}" //:all
