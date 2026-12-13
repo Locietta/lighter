@@ -1,36 +1,20 @@
-#include <concepts>
-#include <expected>
-#include <optional>
-#include <source_location>
-#include <span>
-#include <string_view>
-#include <type_traits>
-#include <utility>
-#include <variant>
-#include <vector>
-
-#include <lighter/async/async.h>
-#include <lighter/async/runtime/task_group.h>
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
-#include <lighter/utils/source_location.h>
-#include <lighter/utils/type_match.h>
-#include <lighter/utils/vector.h>
-
-import lighter.coroutine;
+import lighter.async;
+import loia.core;
+import loia.text;
+import loia.containers.seq;
 
 namespace lighter::detail {
 
-static_assert(std::same_as<lighter::CoroutineHandle<>, std::coroutine_handle<>>);
-static_assert(std::is_trivially_copyable_v<lighter::SourceLocation>);
+static_assert(loia::SameAs<lighter::CoroutineHandle<>, loia::CoroutineHandle<>>);
+static_assert(loia::is_trivially_copyable_v<lighter::SourceLocation>);
 
-static_assert(!is_specialization_of<std::optional, int>);
-static_assert(!is_specialization_of<std::optional, void>);
-static_assert(is_specialization_of<std::optional, std::optional<int>>);
-static_assert(!is_specialization_of<std::optional, const std::optional<int>>);
-static_assert(!is_specialization_of<std::optional, std::optional<int> &>);
-static_assert(!is_specialization_of<std::optional, std::expected<int, int>>);
-static_assert(is_specialization_of<std::expected, std::expected<int, int>>);
+static_assert(!is_specialization_of<loia::Optional, int>);
+static_assert(!is_specialization_of<loia::Optional, void>);
+static_assert(is_specialization_of<loia::Optional, loia::Optional<int>>);
+static_assert(!is_specialization_of<loia::Optional, const loia::Optional<int>>);
+static_assert(!is_specialization_of<loia::Optional, loia::Optional<int> &>);
+static_assert(!is_specialization_of<loia::Optional, loia::Expected<int, int>>);
+static_assert(is_specialization_of<loia::Expected, loia::Expected<int, int>>);
 
 // pin the aggregation semantics the async result types depend on
 static_assert(is_task_v<Task<>>);
@@ -38,40 +22,40 @@ static_assert(is_task_v<Task<int, float, Cancellation>>);
 static_assert(is_task_v<const Task<int> &>);
 static_assert(!is_task_v<int>);
 static_assert(!is_task_v<void>);
-static_assert(std::is_void_v<aggregated_channel_t<>>);
-static_assert(std::is_void_v<aggregated_channel_t<void>>);
-static_assert(std::is_void_v<aggregated_channel_t<void, void>>);
-static_assert(std::is_void_v<aggregated_channel_t<const void, volatile void>>);
-static_assert(std::same_as<aggregated_channel_t<int>, int>);
-static_assert(std::same_as<aggregated_channel_t<void, int, void>, int>);
-static_assert(std::same_as<aggregated_channel_t<int, int>, int>);
-static_assert(std::same_as<aggregated_channel_t<std::type_identity_t<int>, int>, int>);
-static_assert(std::same_as<aggregated_channel_t<int, void, float, int>, std::variant<int, float>>);
-static_assert(std::same_as<aggregated_channel_t<void, double, int, void, double, float, int>, std::variant<double, int, float>>);
-static_assert(std::same_as<aggregated_channel_t<std::variant<int, float>, void, std::variant<int, float>>, std::variant<int, float>>);
-static_assert(std::same_as<aggregated_channel_t<const int, int>, std::variant<const int, int>>);
-static_assert(std::is_void_v<aggregated_cancel_t<>>);
-static_assert(std::is_void_v<aggregated_cancel_t<void, void>>);
-static_assert(std::same_as<aggregated_cancel_t<Cancellation, void>, Cancellation>);
-static_assert(std::same_as<aggregated_cancel_t<void, int>, std::variant<Cancellation, int>>);
-static_assert(std::same_as<aggregated_cancel_t<int, void>, std::variant<int, Cancellation>>);
-static_assert(std::same_as<aggregated_cancel_t<int, void, int>, std::variant<int, Cancellation>>);
-static_assert(std::is_void_v<task_group_error_type_t<>>);
-static_assert(std::same_as<task_group_error_type_t<int, int>, int>);
-static_assert(std::same_as<task_group_error_type_t<int, float, int>, std::variant<int, float>>);
+static_assert(loia::is_void_v<aggregated_channel_t<>>);
+static_assert(loia::is_void_v<aggregated_channel_t<void>>);
+static_assert(loia::is_void_v<aggregated_channel_t<void, void>>);
+static_assert(loia::is_void_v<aggregated_channel_t<const void, volatile void>>);
+static_assert(loia::SameAs<aggregated_channel_t<int>, int>);
+static_assert(loia::SameAs<aggregated_channel_t<void, int, void>, int>);
+static_assert(loia::SameAs<aggregated_channel_t<int, int>, int>);
+static_assert(loia::SameAs<aggregated_channel_t<loia::type_identity_t<int>, int>, int>);
+static_assert(loia::SameAs<aggregated_channel_t<int, void, float, int>, loia::Variant<int, float>>);
+static_assert(loia::SameAs<aggregated_channel_t<void, double, int, void, double, float, int>, loia::Variant<double, int, float>>);
+static_assert(loia::SameAs<aggregated_channel_t<loia::Variant<int, float>, void, loia::Variant<int, float>>, loia::Variant<int, float>>);
+static_assert(loia::SameAs<aggregated_channel_t<const int, int>, loia::Variant<const int, int>>);
+static_assert(loia::is_void_v<aggregated_cancel_t<>>);
+static_assert(loia::is_void_v<aggregated_cancel_t<void, void>>);
+static_assert(loia::SameAs<aggregated_cancel_t<Cancellation, void>, Cancellation>);
+static_assert(loia::SameAs<aggregated_cancel_t<void, int>, loia::Variant<Cancellation, int>>);
+static_assert(loia::SameAs<aggregated_cancel_t<int, void>, loia::Variant<int, Cancellation>>);
+static_assert(loia::SameAs<aggregated_cancel_t<int, void, int>, loia::Variant<int, Cancellation>>);
+static_assert(loia::is_void_v<task_group_error_type_t<>>);
+static_assert(loia::SameAs<task_group_error_type_t<int, int>, int>);
+static_assert(loia::SameAs<task_group_error_type_t<int, float, int>, loia::Variant<int, float>>);
 
 static_assert(async_range<vector<Task<int>>>);
 static_assert(sized_range<vector<Task<int>>>);
-static_assert(async_range<std::vector<Task<int>>>);
-static_assert(sized_range<std::vector<Task<int>>>);
-static_assert(async_range<std::span<Task<int>>>);
-static_assert(sized_range<std::span<Task<int>>>);
+static_assert(async_range<loia::Array<Task<int>, 2>>);
+static_assert(sized_range<loia::Array<Task<int>, 2>>);
+static_assert(async_range<loia::Span<Task<int>>>);
+static_assert(sized_range<loia::Span<Task<int>>>);
 static_assert(async_range<Task<int> (&)[2]>);
 static_assert(sized_range<Task<int> (&)[2]>);
 static_assert(!async_range<int>);
 static_assert(!async_range<void>);
 static_assert(!async_range<Task<int>>);
-static_assert(!async_range<std::vector<int>>);
+static_assert(!async_range<loia::Vec<int>>);
 
 } // namespace lighter::detail
 
@@ -190,23 +174,21 @@ Task<> range_combinators(bool &ok) {
     vector<Task<int>> tasks;
     tasks.push_back(delayed(1));
     tasks.push_back(immediate(2));
-    auto results = co_await when_all(std::move(tasks));
+    auto results = co_await when_all(loia::move(tasks));
     check(results.size() == 2 && results[0] == 1 && results[1] == 2, "when_all must preserve input order");
 
     vector<Task<int>> race;
     race.push_back(delayed(3));
     race.push_back(immediate(4));
-    auto [index, value] = co_await when_any(std::move(race));
+    auto [index, value] = co_await when_any(loia::move(race));
 
-    std::vector<Task<int>> std_tasks;
-    std_tasks.push_back(immediate(10));
-    std_tasks.push_back(delayed(20));
-    auto std_results = co_await when_all(std::move(std_tasks));
-    check(std_results.size() == 2 && std_results[0] == 10 && std_results[1] == 20, "when_all must support std::vector");
+    loia::Array<Task<int>, 2> array_tasks{immediate(10), delayed(20)};
+    auto array_results = co_await when_all(loia::move(array_tasks));
+    check(array_results.size() == 2 && array_results[0] == 10 && array_results[1] == 20, "when_all must support loia::Array");
 
     Task<int> span_storage[2] = {delayed(30), immediate(40)};
-    auto span_results = co_await when_all(std::span<Task<int>>(span_storage));
-    check(span_results.size() == 2 && span_results[0] == 30 && span_results[1] == 40, "when_all must support std::span");
+    auto span_results = co_await when_all(loia::Span<Task<int>>(span_storage));
+    check(span_results.size() == 2 && span_results[0] == 30 && span_results[1] == 40, "when_all must support loia::Span");
 
     Task<int> adl_storage[2] = {immediate(50), delayed(60)};
     auto adl_results = co_await when_all(adl_range_test::AdlTaskRange{adl_storage, adl_storage + 2});
@@ -221,13 +203,13 @@ Task<> range_combinators(bool &ok) {
 
 i32 run_all() {
     const auto here = SourceLocation::current();
-    lighter::check(here.line > 0 && !std::string_view(here.file).empty(), "SourceLocation::current() must capture call site");
-    const auto std_here = std::source_location::current();
-    lighter::check(SourceLocation(std_here).line == std_here.line(), "SourceLocation must convert from std::source_location", std_here);
+    lighter::check(here.line() > 0 && !loia::StrView(here.file_name()).empty(), "SourceLocation::current() must capture call site");
+    const loia::SourceLocation location = here;
+    lighter::check(location.line() == here.line(), "SourceLocation must preserve the caller's line", location);
     const lighter::CoroutineHandle<> empty_handle{};
     const lighter::CoroutineHandle<> noop_handle = lighter::noop_coroutine();
     lighter::check(empty_handle == nullptr && noop_handle != nullptr && empty_handle != noop_handle,
-                   "lighter.coroutine bridge must export coroutine handles, comparisons, and noop_coroutine");
+                   "lighter.async must export coroutine handles, comparisons, and noop_coroutine");
 
     EventLoop loop;
 

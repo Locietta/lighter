@@ -1,15 +1,9 @@
-#include <cstdio>
-#include <string>
-#include <thread>
-#include <tuple>
-#include <utility>
+#include <stdio.h>
 
-#include <lighter/async/io/loop.h>
-#include <lighter/async/runtime/oneshot.h>
-#include <lighter/async/runtime/sync.h>
-#include <lighter/async/runtime/task.h>
-#include <lighter/async/vocab/cancellation.h>
-#include <lighter/utils/panic.h>
+import lighter.async;
+import loia.core;
+import loia.text;
+import loia.sys;
 
 namespace {
 
@@ -17,8 +11,8 @@ using namespace lighter;
 
 /// A worker thread sends; the waiter resumes on the loop with the value.
 Task<> delivered_from_thread() {
-    Oneshot<std::string> result;
-    std::thread worker([sender = result.sender()]() mutable { std::move(sender).send("from the worker"); });
+    Oneshot<loia::String> result;
+    loia::Thread worker([sender = result.sender()]() mutable { loia::move(sender).send("from the worker"); });
     auto value = co_await result.wait();
     worker.join();
     lighter::check(value.has_value() && *value == "from the worker", "the value did not arrive");
@@ -27,7 +21,7 @@ Task<> delivered_from_thread() {
 /// A value sent before anyone waits is kept.
 Task<> sent_before_wait() {
     Oneshot<int> result;
-    std::thread worker([sender = result.sender()]() mutable { std::move(sender).send(42); });
+    loia::Thread worker([sender = result.sender()]() mutable { loia::move(sender).send(42); });
     worker.join();
     auto value = co_await result.wait();
     lighter::check(value.has_value() && *value == 42, "an early value was lost");
@@ -36,7 +30,7 @@ Task<> sent_before_wait() {
 /// A Sender dropped without sending reports a broken promise.
 Task<> dropped_sender() {
     Oneshot<int> result;
-    std::thread worker([sender = result.sender()]() mutable { std::ignore = std::move(sender); });
+    loia::Thread worker([sender = result.sender()]() mutable { (void) loia::move(sender); });
     worker.join();
     auto value = co_await result.wait();
     lighter::check(!value.has_value() && value.error() == Error::k_broken_pipe, "a dropped Sender was not reported");
@@ -44,12 +38,12 @@ Task<> dropped_sender() {
 
 template <typename Body>
 void scenario(const char *name, Body body) {
-    std::printf("scenario %s\n", name);
+    ::printf("scenario %s\n", name);
     EventLoop loop;
     auto task = body();
     loop.schedule(task);
     loop.run();
-    std::ignore = task.value();
+    (void) task.value();
 }
 
 } // namespace
@@ -70,7 +64,7 @@ int main() {
             lighter::check(cancelled.is_cancelled(), "the waiter was not cancelled");
         }
         // The Oneshot and its waiter are gone; delivering now must be harmless.
-        std::thread worker([sender = std::move(late)]() mutable { std::move(sender).send(7); });
+        loia::Thread worker([sender = loia::move(late)]() mutable { loia::move(sender).send(7); });
         worker.join();
     });
 

@@ -1,13 +1,10 @@
-#include "stream.h"
+module lighter.async;
 
-#include <algorithm>
-#include <limits>
-#include <utility>
-#include <vector>
-
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
-#include <lighter/async/io/awaiter.h>
+import :native;
+import lighter.internal.uv;
+import loia.core;
+import loia.text;
+import loia.containers.seq;
 
 namespace lighter {
 
@@ -50,8 +47,8 @@ void latch_read_error(Stream::Self &self, isize nread) noexcept {
     }
 }
 
-struct StreamReadAwait : uv::AwaitOp<StreamReadAwait> {
-    using await_base = uv::AwaitOp<StreamReadAwait>;
+struct StreamReadAwait : detail::AwaitOp<StreamReadAwait> {
+    using await_base = detail::AwaitOp<StreamReadAwait>;
     // Stream self used to register reader waiter and store Error status.
     Stream::Self *self;
 
@@ -71,7 +68,7 @@ struct StreamReadAwait : uv::AwaitOp<StreamReadAwait> {
 
     static void on_alloc(uv_handle_t *handle, usize, uv_buf_t *buf) {
         auto s = static_cast<Stream::Self *>(handle->data);
-        LIGHTER_ASSERT(s != nullptr);
+        detail::check_assert(s != nullptr, "s != nullptr");
 
         auto [dst, writable] = s->buffer.get_write_ptr();
         if (writable == 0) {
@@ -88,7 +85,7 @@ struct StreamReadAwait : uv::AwaitOp<StreamReadAwait> {
     // When nread=0, it means no data was read but the Stream is still alive (e.g., EAGAIN).
     static void on_read(uv_stream_t *stream, isize nread, const uv_buf_t *) {
         auto s = static_cast<Stream::Self *>(stream->data);
-        LIGHTER_ASSERT(s != nullptr);
+        detail::check_assert(s != nullptr, "s != nullptr");
         if (nread == UV_ENOBUFS) {
             uv::read_stop(*stream);
             s->active_read_mode = Stream::Self::ReadMode::NONE;
@@ -128,10 +125,10 @@ struct StreamReadAwait : uv::AwaitOp<StreamReadAwait> {
         }
     }
 
-    bool await_ready() const noexcept { return false; }
+    inline bool await_ready() const noexcept { return false; }
 
     template <typename Promise>
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<Promise> waiting, SourceLocation loc = SourceLocation::current()) noexcept {
+    CoroutineHandle<> await_suspend(CoroutineHandle<Promise> waiting, SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self) {
             return waiting;
         }
@@ -148,21 +145,21 @@ struct StreamReadAwait : uv::AwaitOp<StreamReadAwait> {
         return this->attach(waiting.promise(), loc);
     }
 
-    Error await_resume() noexcept { return self->error_code; }
+    inline Error await_resume() noexcept { return self->error_code; }
 };
 
-struct StreamReadSomeAwait : uv::AwaitOp<StreamReadSomeAwait> {
-    using await_base = uv::AwaitOp<StreamReadSomeAwait>;
+struct StreamReadSomeAwait : detail::AwaitOp<StreamReadSomeAwait> {
+    using await_base = detail::AwaitOp<StreamReadSomeAwait>;
     using promise_t = Task<usize, Error>::promise_type;
 
     // Stream self that owns the active read waiter.
     Stream::Self *self;
     // Destination buffer provided by the caller.
-    std::span<char> dst;
+    loia::Span<char> dst;
     // Final read result observed by await_resume().
     Result<usize> out = outcome_error(Error());
 
-    StreamReadSomeAwait(Stream::Self *self, std::span<char> buffer) : self(self), dst(buffer) {}
+    StreamReadSomeAwait(Stream::Self *self, loia::Span<char> buffer) : self(self), dst(buffer) {}
 
     static void on_cancel(IoOp *op) {
         await_base::complete_cancel(op, [](auto &aw) {
@@ -178,7 +175,7 @@ struct StreamReadSomeAwait : uv::AwaitOp<StreamReadSomeAwait> {
 
     static void on_alloc(uv_handle_t *handle, usize, uv_buf_t *buf) {
         auto s = static_cast<Stream::Self *>(handle->data);
-        LIGHTER_ASSERT(s != nullptr);
+        detail::check_assert(s != nullptr, "s != nullptr");
 
         // stop() calls uv_read_stop then disarm(), but libuv may still invoke
         // a queued on_alloc callback after the stop. Tolerate waiter == nullptr
@@ -193,13 +190,13 @@ struct StreamReadSomeAwait : uv::AwaitOp<StreamReadSomeAwait> {
 
         // Clamp rather than wrap: a destination over 4 GiB just reads short.
         buf->base = aw->dst.data();
-        buf->len = static_cast<u32>(std::min<usize>(aw->dst.size(), std::numeric_limits<u32>::max()));
+        buf->len = static_cast<u32>(loia::min<usize>(aw->dst.size(), ~u32{0}));
     }
 
     // When nread=0, it means no data was read but the Stream is still alive (e.g., EAGAIN).
     static void on_read(uv_stream_t *stream, isize nread, const uv_buf_t *) {
         auto s = static_cast<Stream::Self *>(stream->data);
-        LIGHTER_ASSERT(s != nullptr);
+        detail::check_assert(s != nullptr, "s != nullptr");
 
         latch_read_error(*s, nread);
 
@@ -233,10 +230,10 @@ struct StreamReadSomeAwait : uv::AwaitOp<StreamReadSomeAwait> {
         aw->complete();
     }
 
-    bool await_ready() const noexcept { return false; }
+    inline bool await_ready() const noexcept { return false; }
 
     template <typename Promise>
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<Promise> waiting, SourceLocation loc = SourceLocation::current()) noexcept {
+    CoroutineHandle<> await_suspend(CoroutineHandle<Promise> waiting, SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self) {
             return waiting;
         }
@@ -255,23 +252,23 @@ struct StreamReadSomeAwait : uv::AwaitOp<StreamReadSomeAwait> {
         if (self) {
             self->reader.disarm();
         }
-        return std::move(out);
+        return loia::move(out);
     }
 };
 
-struct StreamWriteAwait : uv::AwaitOp<StreamWriteAwait> {
+struct StreamWriteAwait : detail::AwaitOp<StreamWriteAwait> {
     using promise_t = Task<void, Error>::promise_type;
 
     // Stream self that owns the active write waiter.
     Stream::Self *self;
     // Owns outbound bytes until libuv invokes on_write().
-    std::vector<char> storage;
+    loia::Vec<char> storage;
     // libuv write request; req.data points back to this Awaiter.
     uv_write_t req{};
     // Completion status returned from await_resume().
     Error error_code;
 
-    StreamWriteAwait(Stream::Self *self, std::span<const char> data) : self(self), storage(data.begin(), data.end()) {}
+    StreamWriteAwait(Stream::Self *self, loia::Span<const char> data) : self(self), storage(data.begin(), data.end()) {}
 
     // uv_write_t is not cancellable via uv_cancel(), and on_write() owns the
     // completion because `storage` and `req` must outlive the request. If the
@@ -299,8 +296,8 @@ struct StreamWriteAwait : uv::AwaitOp<StreamWriteAwait> {
 
     static void on_write(uv_write_t *req, i32 status) {
         auto *aw = static_cast<StreamWriteAwait *>(req->data);
-        LIGHTER_ASSERT(aw != nullptr);
-        LIGHTER_ASSERT(aw->self != nullptr);
+        detail::check_assert(aw != nullptr, "aw != nullptr");
+        detail::check_assert(aw->self != nullptr, "aw->self != nullptr");
 
         // UV_ECANCELED from a handle closed under the write is an Error. A
         // cancelled write already is CANCELLED: AsyncNode::cancel() marks the
@@ -316,10 +313,9 @@ struct StreamWriteAwait : uv::AwaitOp<StreamWriteAwait> {
         }
     }
 
-    bool await_ready() const noexcept { return false; }
+    inline bool await_ready() const noexcept { return false; }
 
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          SourceLocation loc = SourceLocation::current()) noexcept {
+    CoroutineHandle<> await_suspend(CoroutineHandle<promise_t> waiting, SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self) {
             return waiting;
         }
@@ -334,7 +330,7 @@ struct StreamWriteAwait : uv::AwaitOp<StreamWriteAwait> {
         req.data = this;
 
         uv_buf_t buf = uv::buf_init(storage.empty() ? nullptr : storage.data(), static_cast<u32>(storage.size()));
-        if (auto err = uv::write(req, self->stream, std::span<const uv_buf_t>{&buf, 1}, on_write)) {
+        if (auto err = uv::write(req, self->stream, loia::Span<const uv_buf_t>{&buf, 1}, on_write)) {
             error_code = err;
             self->writer.disarm();
             return waiting;
@@ -343,7 +339,7 @@ struct StreamWriteAwait : uv::AwaitOp<StreamWriteAwait> {
         return this->attach(waiting.promise(), loc);
     }
 
-    Error await_resume() noexcept {
+    inline Error await_resume() noexcept {
         if (self) {
             self->writer.disarm();
         }
@@ -367,7 +363,7 @@ void *Stream::handle() noexcept { return self ? &self->stream : nullptr; }
 
 const void *Stream::handle() const noexcept { return self ? &self->stream : nullptr; }
 
-Task<std::string, Error> Stream::read() {
+Task<loia::String, Error> Stream::read() {
     if (!self) {
         co_await fail(Error::k_invalid_argument);
     }
@@ -386,13 +382,13 @@ Task<std::string, Error> Stream::read() {
         }
     }
 
-    std::string out;
+    loia::String out;
     out.resize(self->buffer.readable_bytes());
     self->buffer.read(out.data(), out.size());
     co_return out;
 }
 
-Task<usize, Error> Stream::read_some(std::span<char> dst) {
+Task<usize, Error> Stream::read_some(loia::Span<char> dst) {
     if (!self) {
         co_await fail(Error::k_invalid_argument);
     }
@@ -403,7 +399,7 @@ Task<usize, Error> Stream::read_some(std::span<char> dst) {
 
     if (self->buffer.readable_bytes() != 0) {
         const auto available = self->buffer.readable_bytes();
-        const auto to_read = std::min(dst.size(), available);
+        const auto to_read = loia::min(dst.size(), available);
         self->buffer.read(dst.data(), to_read);
         co_return to_read;
     }
@@ -441,7 +437,7 @@ Task<Stream::Chunk, Error> Stream::read_chunk() {
     }
 
     auto [ptr, len] = self->buffer.get_read_ptr();
-    out = std::span<const char>(ptr, len);
+    out = loia::Span<const char>(ptr, len);
     co_return out;
 }
 
@@ -492,7 +488,7 @@ void Stream::stop() {
     self->abort_reader(Error::k_operation_aborted);
 }
 
-Task<void, Error> Stream::write(std::span<const char> data) {
+Task<void, Error> Stream::write(loia::Span<const char> data) {
     if (!self || !self->initialized() || data.empty()) {
         co_await fail(Error::k_invalid_argument);
     }
@@ -503,16 +499,16 @@ Task<void, Error> Stream::write(std::span<const char> data) {
 
     // uv_buf_t lengths are 32-bit on Windows; reject instead of truncating,
     // the same way try_write() does.
-    if (data.size() > static_cast<usize>(std::numeric_limits<u32>::max())) {
+    if (data.size() > static_cast<usize>(~u32{0})) {
         co_await fail(Error::k_value_too_large_for_defined_data_type);
     }
 
     if (auto err = co_await StreamWriteAwait{self.get(), data}) {
-        co_await fail(std::move(err));
+        co_await fail(loia::move(err));
     }
 }
 
-Result<usize> Stream::try_write(std::span<const char> data) {
+Result<usize> Stream::try_write(loia::Span<const char> data) {
     if (!self || !self->initialized()) {
         return outcome_error(Error::k_invalid_argument);
     }
@@ -521,7 +517,7 @@ Result<usize> Stream::try_write(std::span<const char> data) {
         return usize{0};
     }
 
-    if (data.size() > static_cast<usize>(std::numeric_limits<u32>::max())) {
+    if (data.size() > static_cast<usize>(~u32{0})) {
         return outcome_error(Error::k_value_too_large_for_defined_data_type);
     }
 
@@ -530,7 +526,7 @@ Result<usize> Stream::try_write(std::span<const char> data) {
     }
 
     uv_buf_t buf = uv::buf_init(const_cast<char *>(data.data()), static_cast<u32>(data.size()));
-    auto res = uv::try_write(self->stream, std::span<const uv_buf_t>{&buf, 1});
+    auto res = uv::try_write(self->stream, loia::Span<const uv_buf_t>{&buf, 1});
     if (!res) {
         return outcome_error(res.error());
     }
@@ -566,6 +562,6 @@ Error Stream::set_blocking(bool enabled) {
     return {};
 }
 
-Stream::Stream(UniqueHandle<Self> self) noexcept : self(std::move(self)) {}
+Stream::Stream(UniqueHandle<Self> self) noexcept : self(loia::move(self)) {}
 
 } // namespace lighter

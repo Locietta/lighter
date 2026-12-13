@@ -1,21 +1,15 @@
-#include <string>
-#include <string_view>
-#include <utility>
-#include <vector>
-
-#include <lighter/encoding/utf8.h>
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
+import lighter.core;
+import loia.core;
+import loia.text;
 
 namespace {
 
 using namespace lighter;
-using namespace std::string_view_literals;
 namespace utf8 = encoding::utf8;
 
-std::string sanitize_streamed(std::string_view stream, usize chunk) {
+loia::String sanitize_streamed(loia::StrView stream, usize chunk) {
     utf8::Sanitizer sanitizer;
-    std::string out;
+    loia::String out;
     for (usize off = 0; off < stream.size(); off += chunk) {
         sanitizer.feed(stream.substr(off, chunk), out);
     }
@@ -26,11 +20,11 @@ std::string sanitize_streamed(std::string_view stream, usize chunk) {
 /// The core robustness property: for any chunking of the stream, the
 /// incremental sanitizer must produce byte-identical output to sanitize()
 /// over the whole buffer.
-void check_any_split(std::string_view stream, std::string_view label) {
+void check_any_split(loia::StrView stream, loia::StrView label) {
     const auto expected = utf8::sanitize(stream);
     for (usize chunk = 1; chunk <= stream.size(); ++chunk) {
         const auto got = sanitize_streamed(stream, chunk);
-        lighter::check(got == expected, std::string(label) + ": chunk size " + std::to_string(chunk) + " diverges from sanitize()");
+        lighter::check(got == expected, loia::format("{}: chunk size {} diverges from sanitize()", label, chunk));
     }
 }
 
@@ -38,7 +32,7 @@ void check_any_split(std::string_view stream, std::string_view label) {
 
 void test_decode_well_formed() {
     struct Case {
-        std::string_view bytes;
+        loia::StrView bytes;
         char32_t codepoint;
         u8 size;
     };
@@ -65,7 +59,7 @@ void test_decode_well_formed() {
 
 void test_decode_ill_formed() {
     struct Case {
-        std::string_view bytes;
+        loia::StrView bytes;
         u8 subpart; // expected maximal subpart length
     };
     const Case cases[] = {
@@ -92,7 +86,7 @@ void test_decode_ill_formed() {
 }
 
 void test_decode_incomplete() {
-    const std::string_view cases[] = {
+    const loia::StrView cases[] = {
         "\xC2",         // 2-byte lead alone
         "\xE4",         // 3-byte lead alone
         "\xE4\xB8",     // 3-byte lead + 1 continuation
@@ -125,9 +119,9 @@ void test_find_invalid() {
     lighter::check(utf8::is_valid(""), "empty input is valid");
     lighter::check(utf8::is_valid("plain ascii"), "ascii is valid");
     lighter::check(utf8::is_valid("中文 emoji \xF0\x9F\x98\x80 done"), "well-formed multi-byte is valid");
-    lighter::check(utf8::find_invalid("ok\x80rest") == 2, "stray continuation position");
-    lighter::check(utf8::find_invalid("ab\xE4\xB8") == 2, "truncated tail counts as invalid for whole-buffer checks");
-    lighter::check(utf8::find_invalid("\xED\xA0\x80") == 0, "surrogates are invalid");
+    lighter::check(utf8::find_invalid("ok\x80rest") == usize{2}, "stray continuation position");
+    lighter::check(utf8::find_invalid("ab\xE4\xB8") == usize{2}, "truncated tail counts as invalid for whole-buffer checks");
+    lighter::check(utf8::find_invalid("\xED\xA0\x80") == usize{0}, "surrogates are invalid");
 }
 
 void test_complete_prefix_len() {
@@ -160,7 +154,7 @@ void test_sanitize() {
 
     lighter::check(utf8::sanitize("tail\xE4\xB8") == "tail\xEF\xBF\xBD", "truncated tail becomes one U+FFFD");
     // GBK-encoded "中文" fed as if UTF-8: every byte pair is ill-formed
-    lighter::check(utf8::sanitize("\xD6\xD0\xCE\xC4").find('\xD6') == std::string::npos, "GBK bytes must not leak through");
+    lighter::check(!utf8::sanitize("\xD6\xD0\xCE\xC4").find('\xD6'), "GBK bytes must not leak through");
 }
 
 // -- streaming sanitizer -----------------------------------------------------
@@ -180,7 +174,7 @@ void test_sanitizer_any_split() {
 void test_sanitizer_streaming_behavior() {
     // whole sequences flush immediately; a partial tail is held back
     utf8::Sanitizer sanitizer;
-    std::string out;
+    loia::String out;
     sanitizer.feed("abc\xE4\xB8", out);
     lighter::check(out == "abc", "partial sequence must not be emitted early");
     lighter::check(sanitizer.pending() == 2, "two bytes should be carried");

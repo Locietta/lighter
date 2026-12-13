@@ -1,46 +1,39 @@
-#include <concepts>
-#include <memory>
-#include <string>
-#include <string_view>
-#include <tuple>
-#include <utility>
-
-#include <lighter/async/io/loop.h>
-#include <lighter/async/runtime/task.h>
-#include <lighter/async/vocab/outcome.h>
-#include <lighter/utils/panic.h>
+import lighter.async;
+import loia.core;
+import loia.mem;
+import loia.text;
 
 namespace {
 
 using namespace lighter;
 
-using TestOutcome = Outcome<std::string, int, bool>;
+using TestOutcome = Outcome<loia::String, int, bool>;
 
-static_assert(std::same_as<decltype(std::declval<TestOutcome &>().value()), std::string &>);
-static_assert(std::same_as<decltype(std::declval<const TestOutcome &>().value()), const std::string &>);
-static_assert(std::same_as<decltype(std::declval<TestOutcome &&>().value()), std::string &&>);
-static_assert(std::same_as<decltype(std::declval<const TestOutcome &&>().value()), const std::string &&>);
-static_assert(std::same_as<decltype(std::declval<TestOutcome &>().error()), int &>);
-static_assert(std::same_as<decltype(std::declval<const TestOutcome &>().error()), const int &>);
-static_assert(std::same_as<decltype(std::declval<TestOutcome &&>().error()), int &&>);
-static_assert(std::same_as<decltype(std::declval<const TestOutcome &&>().error()), const int &&>);
-static_assert(std::same_as<decltype(std::declval<TestOutcome &>().cancellation()), bool &>);
-static_assert(std::same_as<decltype(std::declval<const TestOutcome &>().cancellation()), const bool &>);
-static_assert(std::same_as<decltype(std::declval<TestOutcome &&>().cancellation()), bool &&>);
-static_assert(std::same_as<decltype(std::declval<const TestOutcome &&>().cancellation()), const bool &&>);
+static_assert(loia::SameAs<decltype(loia::declval<TestOutcome &>().value()), loia::String &>);
+static_assert(loia::SameAs<decltype(loia::declval<const TestOutcome &>().value()), const loia::String &>);
+static_assert(loia::SameAs<decltype(loia::declval<TestOutcome &&>().value()), loia::String &&>);
+static_assert(loia::SameAs<decltype(loia::declval<const TestOutcome &&>().value()), const loia::String &&>);
+static_assert(loia::SameAs<decltype(loia::declval<TestOutcome &>().error()), int &>);
+static_assert(loia::SameAs<decltype(loia::declval<const TestOutcome &>().error()), const int &>);
+static_assert(loia::SameAs<decltype(loia::declval<TestOutcome &&>().error()), int &&>);
+static_assert(loia::SameAs<decltype(loia::declval<const TestOutcome &&>().error()), const int &&>);
+static_assert(loia::SameAs<decltype(loia::declval<TestOutcome &>().cancellation()), bool &>);
+static_assert(loia::SameAs<decltype(loia::declval<const TestOutcome &>().cancellation()), const bool &>);
+static_assert(loia::SameAs<decltype(loia::declval<TestOutcome &&>().cancellation()), bool &&>);
+static_assert(loia::SameAs<decltype(loia::declval<const TestOutcome &&>().cancellation()), const bool &&>);
 
 // The value-only specialization (Task<T>'s result) keeps the same contract.
-using ValueOutcome = Outcome<std::string, void, void>;
+using ValueOutcome = Outcome<loia::String, void, void>;
 
-static_assert(std::same_as<decltype(std::declval<ValueOutcome &>().value()), std::string &>);
-static_assert(std::same_as<decltype(std::declval<const ValueOutcome &>().value()), const std::string &>);
-static_assert(std::same_as<decltype(std::declval<ValueOutcome &&>().value()), std::string &&>);
-static_assert(std::same_as<decltype(std::declval<const ValueOutcome &&>().value()), const std::string &&>);
-static_assert(std::same_as<decltype(*std::declval<ValueOutcome &>()), std::string &>);
-static_assert(std::same_as<decltype(*std::declval<ValueOutcome &&>()), std::string &&>);
+static_assert(loia::SameAs<decltype(loia::declval<ValueOutcome &>().value()), loia::String &>);
+static_assert(loia::SameAs<decltype(loia::declval<const ValueOutcome &>().value()), const loia::String &>);
+static_assert(loia::SameAs<decltype(loia::declval<ValueOutcome &&>().value()), loia::String &&>);
+static_assert(loia::SameAs<decltype(loia::declval<const ValueOutcome &&>().value()), const loia::String &&>);
+static_assert(loia::SameAs<decltype(*loia::declval<ValueOutcome &>()), loia::String &>);
+static_assert(loia::SameAs<decltype(*loia::declval<ValueOutcome &&>()), loia::String &&>);
 
 void test_value() {
-    Outcome<std::string, int, bool> outcome("value");
+    Outcome<loia::String, int, bool> outcome("value");
     lighter::check(outcome.has_value(), "value outcome has the wrong state");
     lighter::check(outcome.value() == "value", "value accessor returned the wrong value");
     lighter::check(*outcome == "value", "dereference returned the wrong value");
@@ -48,27 +41,27 @@ void test_value() {
 }
 
 void test_error() {
-    Outcome<std::string, int, bool> outcome(outcome_error(42));
+    Outcome<loia::String, int, bool> outcome(outcome_error(42));
     lighter::check(outcome.has_error(), "error outcome has the wrong state");
     lighter::check(outcome.error() == 42, "error accessor returned the wrong error");
 }
 
 void test_cancellation() {
-    Outcome<std::string, int, bool> outcome(outcome_cancel(true));
+    Outcome<loia::String, int, bool> outcome(outcome_cancel(true));
     lighter::check(outcome.is_cancelled(), "cancelled outcome has the wrong state");
     lighter::check(outcome.cancellation(), "cancellation accessor returned the wrong value");
 }
 
 void test_value_only_move_only() {
-    Outcome<std::unique_ptr<int>, void, void> outcome(std::make_unique<int>(7));
+    Outcome<loia::Box<int>, void, void> outcome(loia::make_box<int>(7));
     lighter::check(*outcome.value() == 7, "lvalue access must not move the value out");
-    lighter::check(outcome.value() != nullptr, "lvalue access left the value in place");
+    lighter::check(outcome.value().get() != nullptr, "lvalue access left the value in place");
     lighter::check(*outcome->get() == 7, "arrow must reach the stored value");
-    auto moved = std::move(outcome).value();
-    lighter::check(moved && *moved == 7, "rvalue access must move the value out");
+    auto moved = loia::move(outcome).value();
+    lighter::check(moved.get() && *moved == 7, "rvalue access must move the value out");
 }
 
-Task<std::unique_ptr<int>> make_box(int value) { co_return std::make_unique<int>(value); }
+Task<loia::Box<int>> make_box(int value) { co_return loia::make_box<int>(value); }
 
 Task<> await_box(int &seen) {
     auto box = co_await make_box(41);
@@ -76,7 +69,7 @@ Task<> await_box(int &seen) {
 }
 
 /// Awaiting a Task<T> with no error channel must move T, so move-only
-/// results such as std::unique_ptr (or lighter::Tcp) compile.
+/// results such as loia::Box (or lighter::Tcp) compile.
 void test_task_move_only_result() {
     int seen = 0;
     auto task = await_box(seen);
@@ -87,15 +80,15 @@ void test_task_move_only_result() {
     loop.run();
     lighter::check(seen == 42, "awaited move-only result has the wrong value");
     auto result = boxed.result();
-    lighter::check(result && *result == 5, "Task::result must move a move-only value out");
+    lighter::check(result.get() && *result == 5, "Task::result must move a move-only value out");
 }
 
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc > 1 && std::string_view(argv[1]) == "--violate") {
+    if (argc > 1 && loia::StrView(argv[1]) == "--violate") {
         TestOutcome outcome(outcome_error(42));
-        std::ignore = outcome.value();
+        (void) outcome.value();
         return 1;
     }
 

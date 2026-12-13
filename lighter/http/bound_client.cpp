@@ -1,29 +1,30 @@
-#include "bound_client.h"
+module lighter.http;
 
-#include <string>
-#include <utility>
+import :detail;
+import loia.core;
+import loia.text;
 
 namespace lighter::http {
 
-BoundClient::BoundClient(Client owner, EventLoop &loop) noexcept : owner(std::move(owner)), dispatch_loop(&loop) {}
+BoundClient::BoundClient(Client owner, EventLoop &loop) noexcept : owner(loia::move(owner)), dispatch_loop(&loop) {}
 
-http::Request BoundClient::request(std::string method, std::string url) const noexcept {
+http::Request BoundClient::request(loia::StrView method, loia::StrView url) const {
     auto req = http::Request(owner, owner.shared, dispatch_loop);
-    req.method(std::move(method));
-    req.url_string = std::move(url);
+    req.method(method);
+    req.url_string = loia::String(url);
     return req;
 }
 
-http::Request BoundClient::get(std::string url) const noexcept { return request(std::string(http::method::get), std::move(url)); }
+http::Request BoundClient::get(loia::StrView url) const { return request(http::method::get, url); }
 
-http::Request BoundClient::post(std::string url) const noexcept { return request(std::string(http::method::post), std::move(url)); }
+http::Request BoundClient::post(loia::StrView url) const { return request(http::method::post, url); }
 
-http::Request BoundClient::put(std::string url) const noexcept { return request(std::string(http::method::put), std::move(url)); }
+http::Request BoundClient::put(loia::StrView url) const { return request(http::method::put, url); }
 
-http::Request BoundClient::patch(std::string url) const noexcept { return request(std::string(http::method::patch), std::move(url)); }
+http::Request BoundClient::patch(loia::StrView url) const { return request(http::method::patch, url); }
 
-http::Request BoundClient::del(std::string url) const noexcept { return request(std::string(http::method::del), std::move(url)); }
+http::Request BoundClient::del(loia::StrView url) const { return request(http::method::del, url); }
 
-http::Request BoundClient::head(std::string url) const noexcept { return request(std::string(http::method::head), std::move(url)); }
+http::Request BoundClient::head(loia::StrView url) const { return request(http::method::head, url); }
 
 } // namespace lighter::http

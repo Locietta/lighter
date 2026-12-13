@@ -1,13 +1,19 @@
-#include "fs.h"
+module;
 
-#include <concepts>
-#include <utility>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#endif
+#include <uv.h>
 
-#include <lighter/types.hpp>
-#include <lighter/async/io/awaiter.h>
-#include <lighter/async/io/loop.h>
-#include <lighter/async/vocab/error.h>
-#include <lighter/utils/panic.h>
+module lighter.async;
+
+import :native;
+import lighter.internal.uv;
+import loia.core;
+import loia.mem;
+import loia.text;
+import loia.containers.seq;
 
 namespace lighter {
 
@@ -18,8 +24,8 @@ namespace lighter {
 namespace {
 
 template <typename Populate, typename FsResult>
-concept fs_result_populator = std::move_constructible<Populate> && requires(Populate &populate, uv_fs_t &req) {
-    { populate(req) } -> std::convertible_to<Result<FsResult>>;
+concept fs_result_populator = loia::is_move_constructible_v<Populate> && requires(Populate &populate, uv_fs_t &req) {
+    { populate(req) } -> loia::ConvertibleTo<Result<FsResult>>;
 };
 
 /// Release hook for operations whose success acquires nothing.
@@ -28,7 +34,7 @@ struct NoRelease {
 };
 
 template <typename FsResult, fs_result_populator<FsResult> Populate, typename Release = NoRelease>
-struct FsOp : uv::AwaitOp<FsOp<FsResult, Populate, Release>> {
+struct FsOp : detail::AwaitOp<FsOp<FsResult, Populate, Release>> {
     using promise_t = Task<FsResult, Error>::promise_type;
 
     uv_fs_t req = {};
@@ -38,21 +44,20 @@ struct FsOp : uv::AwaitOp<FsOp<FsResult, Populate, Release>> {
     Release release;
     Result<FsResult> out = outcome_error(Error());
 
-    FsOp(Populate &&populate, Release &&release) : populate(std::move(populate)), release(std::move(release)) {}
+    FsOp(Populate &&populate, Release &&release) : populate(loia::move(populate)), release(loia::move(release)) {}
 
     static void on_cancel(IoOp *op) {
         auto *self = static_cast<FsOp *>(op);
         uv::cancel(self->req);
     }
 
-    bool await_ready() const noexcept { return false; }
+    inline bool await_ready() const noexcept { return false; }
 
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          SourceLocation loc = SourceLocation::current()) noexcept {
+    CoroutineHandle<> await_suspend(CoroutineHandle<promise_t> waiting, SourceLocation loc = SourceLocation::current()) noexcept {
         return this->attach(waiting.promise(), loc);
     }
 
-    Result<FsResult> await_resume() noexcept { return std::move(out); }
+    Result<FsResult> await_resume() noexcept { return loia::move(out); }
 };
 
 static fs::Dirent::Type map_dirent(uv_dirent_type_t t) {
@@ -68,46 +73,22 @@ static fs::Dirent::Type map_dirent(uv_dirent_type_t t) {
     }
 }
 
-static Result<i32> to_uv_copyfile_flags(const fs::CopyfileOptions &options) {
-    u32 out = 0;
-#ifdef UV_FS_COPYFILE_EXCL
-    if (options.excl) {
-        out |= UV_FS_COPYFILE_EXCL;
-    }
-#else
-    if (options.excl) {
-        return outcome_error(Error::k_function_not_implemented);
-    }
-#endif
-#ifdef UV_FS_COPYFILE_FICLONE
-    if (options.clone) {
-        out |= UV_FS_COPYFILE_FICLONE;
-    }
-#else
-    if (options.clone) {
-        return outcome_error(Error::k_function_not_implemented);
-    }
-#endif
-#ifdef UV_FS_COPYFILE_FICLONE_FORCE
-    if (options.clone_force) {
-        out |= UV_FS_COPYFILE_FICLONE_FORCE;
-    }
-#else
-    if (options.clone_force) {
-        return outcome_error(Error::k_function_not_implemented);
-    }
-#endif
-    return static_cast<i32>(out);
+static i32 to_uv_copyfile_flags(const fs::CopyfileOptions &options) {
+    i32 flags = 0;
+    if (options.excl) flags |= uv::k_fs_copyfile_excl;
+    if (options.clone) flags |= uv::k_fs_copyfile_ficlone;
+    if (options.clone_force) flags |= uv::k_fs_copyfile_ficlone_force;
+    return flags;
 }
 
 template <typename Result, typename Submit, fs_result_populator<Result> Populate, typename Release = NoRelease>
-static Task<Result, Error> run_fs(Submit submit, Populate populate, [[maybe_unused]] EventLoop &loop, Release release = {}) {
+static Task<Result, Error> run_fs(Submit submit, Populate populate, EventLoop &loop, Release release = {}) {
     using Op = FsOp<Result, Populate, Release>;
-    Op op{std::move(populate), std::move(release)};
+    Op op{loia::move(populate), loia::move(release)};
 
     auto after_cb = [](uv_fs_t *req) {
         auto *h = static_cast<Op *>(req->data);
-        LIGHTER_ASSERT(h != nullptr);
+        detail::check_assert(h != nullptr, "h != nullptr");
 
         h->mark_cancelled_if(req->result);
 
@@ -129,7 +110,7 @@ static Task<Result, Error> run_fs(Submit submit, Populate populate, [[maybe_unus
 
     op.req.data = &op;
 
-    if (auto err = submit(op.req, after_cb)) {
+    if (auto err = submit(uv::from_native_loop(loop.native_handle()), op.req, after_cb)) {
         // Callback won't fire on submit failure; clean up manually.
         uv::fs_req_cleanup(op.req);
         co_await fail(err);
@@ -176,14 +157,14 @@ void discard_dir_handle(uv_dir_t *dir) noexcept {
 }
 
 template <typename Submit>
-static Task<void, Error> run_void_fs(Submit submit, [[maybe_unused]] EventLoop &loop) {
-    if (auto res = co_await run_fs<i32>(std::move(submit), [](uv_fs_t &) { return 0; }, loop); !res) {
+static Task<void, Error> run_void_fs(Submit submit, EventLoop &loop) {
+    if (auto res = co_await run_fs<i32>(loia::move(submit), [](uv_fs_t &) { return 0; }, loop); !res) {
         co_await fail(res.error());
     }
 }
 
 static fs::FileTime to_file_time(const uv_timespec_t &ts) {
-    return fs::FileTime{std::chrono::seconds{ts.tv_sec} + std::chrono::nanoseconds{ts.tv_nsec}};
+    return fs::FileTime::from_unix_epoch(loia::Duration::s(ts.tv_sec) + loia::Duration::ns(ts.tv_nsec));
 }
 
 static fs::FileStats to_file_stats(const uv_stat_t &s) {
@@ -214,22 +195,22 @@ static fs::FileStats to_file_stats(const uv_stat_t &s) {
 // ============================================================================
 
 fs::DirHandle::DirHandle(DirHandle &&other) noexcept : dir(other.dir) {
-    LIGHTER_ASSERT(!other.reading);
+    detail::check_assert(!other.reading, "!other.reading");
     other.dir = nullptr;
 }
 
 fs::DirHandle &fs::DirHandle::operator=(DirHandle &&other) noexcept {
     if (this == &other) return *this;
     lighter::check(!valid(), "cannot overwrite an open directory handle");
-    LIGHTER_ASSERT(!other.reading);
-    dir = std::exchange(other.dir, nullptr);
+    detail::check_assert(!other.reading, "!other.reading");
+    dir = loia::exchange(other.dir, nullptr);
     return *this;
 }
 
 fs::DirHandle::~DirHandle() {
     // An in-flight readdir() borrows this handle; destroying it first is a
     // lifetime bug in the caller.
-    LIGHTER_ASSERT(!reading);
+    detail::check_assert(!reading, "!reading");
     discard_dir_handle(static_cast<uv_dir_t *>(dir));
 }
 
@@ -247,115 +228,127 @@ fs::DirHandle fs::DirHandle::from_native(void *ptr) { return DirHandle(ptr); }
 // Success/failure operations
 // ============================================================================
 
-Task<void, Error> fs::unlink(std::string_view path, EventLoop &loop) {
-    return run_void_fs([p = std::string(path), &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_unlink(loop, req, p.c_str(), cb); }, loop);
-}
-
-Task<void, Error> fs::mkdir(std::string_view path, i32 mode, EventLoop &loop) {
+Task<void, Error> fs::unlink(loia::StrView path, EventLoop &loop) {
     return run_void_fs(
-        [p = std::string(path), mode, &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_mkdir(loop, req, p.c_str(), mode, cb); }, loop);
+        [p = loia::String(path)](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_unlink(native, req, p.c_str(), cb); }, loop);
 }
 
-Task<void, Error> fs::rmdir(std::string_view path, EventLoop &loop) {
-    return run_void_fs([p = std::string(path), &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_rmdir(loop, req, p.c_str(), cb); }, loop);
+Task<void, Error> fs::mkdir(loia::StrView path, i32 mode, EventLoop &loop) {
+    return run_void_fs([p = loia::String(path), mode](uv_loop_t &native, uv_fs_t &req,
+                                                      uv_fs_cb cb) { return uv::fs_mkdir(native, req, p.c_str(), mode, cb); },
+                       loop);
+}
+
+Task<void, Error> fs::rmdir(loia::StrView path, EventLoop &loop) {
+    return run_void_fs(
+        [p = loia::String(path)](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_rmdir(native, req, p.c_str(), cb); }, loop);
 }
 
 Task<void, Error> fs::fsync(i32 fd, EventLoop &loop) {
-    return run_void_fs([fd, &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_fsync(loop, req, fd, cb); }, loop);
+    return run_void_fs([fd](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_fsync(native, req, fd, cb); }, loop);
 }
 
 Task<void, Error> fs::fdatasync(i32 fd, EventLoop &loop) {
-    return run_void_fs([fd, &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_fdatasync(loop, req, fd, cb); }, loop);
+    return run_void_fs([fd](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_fdatasync(native, req, fd, cb); }, loop);
 }
 
 Task<void, Error> fs::ftruncate(i32 fd, i64 offset, EventLoop &loop) {
-    return run_void_fs([fd, offset, &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_ftruncate(loop, req, fd, offset, cb); }, loop);
+    return run_void_fs([fd, offset](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_ftruncate(native, req, fd, offset, cb); },
+                       loop);
 }
 
-Task<void, Error> fs::access(std::string_view path, i32 mode, EventLoop &loop) {
-    return run_void_fs(
-        [p = std::string(path), mode, &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_access(loop, req, p.c_str(), mode, cb); }, loop);
+Task<void, Error> fs::access(loia::StrView path, i32 mode, EventLoop &loop) {
+    return run_void_fs([p = loia::String(path), mode](uv_loop_t &native, uv_fs_t &req,
+                                                      uv_fs_cb cb) { return uv::fs_access(native, req, p.c_str(), mode, cb); },
+                       loop);
 }
 
-Task<void, Error> fs::chmod(std::string_view path, i32 mode, EventLoop &loop) {
-    return run_void_fs(
-        [p = std::string(path), mode, &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_chmod(loop, req, p.c_str(), mode, cb); }, loop);
+Task<void, Error> fs::chmod(loia::StrView path, i32 mode, EventLoop &loop) {
+    return run_void_fs([p = loia::String(path), mode](uv_loop_t &native, uv_fs_t &req,
+                                                      uv_fs_cb cb) { return uv::fs_chmod(native, req, p.c_str(), mode, cb); },
+                       loop);
 }
 
-Task<void, Error> fs::utime(std::string_view path, f64 atime, f64 mtime, EventLoop &loop) {
-    return run_void_fs([p = std::string(path), atime, mtime,
-                        &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_utime(loop, req, p.c_str(), atime, mtime, cb); },
+Task<void, Error> fs::utime(loia::StrView path, f64 atime, f64 mtime, EventLoop &loop) {
+    return run_void_fs([p = loia::String(path), atime, mtime](
+                           uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_utime(native, req, p.c_str(), atime, mtime, cb); },
                        loop);
 }
 
 Task<void, Error> fs::futime(i32 fd, f64 atime, f64 mtime, EventLoop &loop) {
-    return run_void_fs([fd, atime, mtime, &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_futime(loop, req, fd, atime, mtime, cb); },
+    return run_void_fs(
+        [fd, atime, mtime](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_futime(native, req, fd, atime, mtime, cb); },
+        loop);
+}
+
+Task<void, Error> fs::lutime(loia::StrView path, f64 atime, f64 mtime, EventLoop &loop) {
+    return run_void_fs(
+        [p = loia::String(path), atime, mtime](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) {
+            return uv::fs_lutime(native, req, p.c_str(), atime, mtime, cb);
+        },
+        loop);
+}
+
+Task<void, Error> fs::copyfile(loia::StrView path, loia::StrView new_path, fs::CopyfileOptions options, EventLoop &loop) {
+    const auto uv_flags = to_uv_copyfile_flags(options);
+
+    return run_void_fs(
+        [p = loia::String(path), np = loia::String(new_path), uv_flags](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) {
+            return uv::fs_copyfile(native, req, p.c_str(), np.c_str(), uv_flags, cb);
+        },
+        loop);
+}
+
+Task<void, Error> fs::rename(loia::StrView path, loia::StrView new_path, EventLoop &loop) {
+    return run_void_fs([p = loia::String(path), np = loia::String(new_path)](
+                           uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_rename(native, req, p.c_str(), np.c_str(), cb); },
                        loop);
 }
 
-Task<void, Error> fs::lutime(std::string_view path, f64 atime, f64 mtime, EventLoop &loop) {
-    return run_void_fs([p = std::string(path), atime, mtime,
-                        &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_lutime(loop, req, p.c_str(), atime, mtime, cb); },
+Task<void, Error> fs::link(loia::StrView path, loia::StrView new_path, EventLoop &loop) {
+    return run_void_fs([p = loia::String(path), np = loia::String(new_path)](
+                           uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_link(native, req, p.c_str(), np.c_str(), cb); },
                        loop);
 }
 
-Task<void, Error> fs::copyfile(std::string_view path, std::string_view new_path, fs::CopyfileOptions options, EventLoop &loop) {
-    auto uv_flags = co_await or_fail(to_uv_copyfile_flags(options));
-
-    co_await run_void_fs([p = std::string(path), np = std::string(new_path), uv_flags,
-                          &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_copyfile(loop, req, p.c_str(), np.c_str(), uv_flags, cb); },
-                         loop)
-        .or_fail();
-}
-
-Task<void, Error> fs::rename(std::string_view path, std::string_view new_path, EventLoop &loop) {
-    return run_void_fs([p = std::string(path), np = std::string(new_path),
-                        &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_rename(loop, req, p.c_str(), np.c_str(), cb); },
-                       loop);
-}
-
-Task<void, Error> fs::link(std::string_view path, std::string_view new_path, EventLoop &loop) {
-    return run_void_fs([p = std::string(path), np = std::string(new_path),
-                        &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_link(loop, req, p.c_str(), np.c_str(), cb); },
-                       loop);
-}
-
-Task<void, Error> fs::symlink(std::string_view path, std::string_view new_path, i32 flags, EventLoop &loop) {
-    return run_void_fs([p = std::string(path), np = std::string(new_path), flags,
-                        &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_symlink(loop, req, p.c_str(), np.c_str(), flags, cb); },
-                       loop);
+Task<void, Error> fs::symlink(loia::StrView path, loia::StrView new_path, i32 flags, EventLoop &loop) {
+    return run_void_fs(
+        [p = loia::String(path), np = loia::String(new_path), flags](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) {
+            return uv::fs_symlink(native, req, p.c_str(), np.c_str(), flags, cb);
+        },
+        loop);
 }
 
 Task<void, Error> fs::fchmod(i32 fd, i32 mode, EventLoop &loop) {
-    return run_void_fs([fd, mode, &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_fchmod(loop, req, fd, mode, cb); }, loop);
+    return run_void_fs([fd, mode](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_fchmod(native, req, fd, mode, cb); }, loop);
 }
 
-Task<void, Error> fs::chown(std::string_view path, u32 uid, u32 gid, EventLoop &loop) {
+Task<void, Error> fs::chown(loia::StrView path, u32 uid, u32 gid, EventLoop &loop) {
     return run_void_fs(
-        [p = std::string(path), uid, gid, &loop](uv_fs_t &req, uv_fs_cb cb) {
-            return uv::fs_chown(loop, req, p.c_str(), static_cast<uv_uid_t>(uid), static_cast<uv_gid_t>(gid), cb);
+        [p = loia::String(path), uid, gid](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) {
+            return uv::fs_chown(native, req, p.c_str(), static_cast<uv_uid_t>(uid), static_cast<uv_gid_t>(gid), cb);
         },
         loop);
 }
 
 Task<void, Error> fs::fchown(i32 fd, u32 uid, u32 gid, EventLoop &loop) {
     return run_void_fs(
-        [fd, uid, gid, &loop](uv_fs_t &req, uv_fs_cb cb) {
-            return uv::fs_fchown(loop, req, fd, static_cast<uv_uid_t>(uid), static_cast<uv_gid_t>(gid), cb);
+        [fd, uid, gid](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) {
+            return uv::fs_fchown(native, req, fd, static_cast<uv_uid_t>(uid), static_cast<uv_gid_t>(gid), cb);
         },
         loop);
 }
 
-Task<void, Error> fs::lchown(std::string_view path, u32 uid, u32 gid, EventLoop &loop) {
+Task<void, Error> fs::lchown(loia::StrView path, u32 uid, u32 gid, EventLoop &loop) {
     return run_void_fs(
-        [p = std::string(path), uid, gid, &loop](uv_fs_t &req, uv_fs_cb cb) {
-            return uv::fs_lchown(loop, req, p.c_str(), static_cast<uv_uid_t>(uid), static_cast<uv_gid_t>(gid), cb);
+        [p = loia::String(path), uid, gid](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) {
+            return uv::fs_lchown(native, req, p.c_str(), static_cast<uv_uid_t>(uid), static_cast<uv_gid_t>(gid), cb);
         },
         loop);
 }
 
 Task<void, Error> fs::close(i32 fd, EventLoop &loop) {
-    return run_void_fs([fd, &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_close(loop, req, fd, cb); }, loop);
+    return run_void_fs([fd](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_close(native, req, fd, cb); }, loop);
 }
 
 Task<void, Error> fs::closedir(fs::DirHandle &dir, EventLoop &loop) {
@@ -367,12 +360,12 @@ Task<void, Error> fs::closedir(fs::DirHandle &dir, EventLoop &loop) {
         co_await fail(Error::k_connection_already_in_progress);
     }
 
-    co_await run_fs<i32>(
-        [&](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_closedir(loop, req, *static_cast<uv_dir_t *>(dir.native_handle()), cb); },
-        [](uv_fs_t &) { return 0; }, loop,
-        // A cancel that lost the race still freed the native handle; forget it
-        // so it is never closed twice.
-        [&dir](uv_fs_t &) noexcept { dir.reset(); })
+    co_await run_fs<i32>([&dir](uv_loop_t &native, uv_fs_t &req,
+                                uv_fs_cb cb) { return uv::fs_closedir(native, req, *static_cast<uv_dir_t *>(dir.native_handle()), cb); },
+                         [](uv_fs_t &) { return 0; }, loop,
+                         // A cancel that lost the race still freed the native handle; forget it
+                         // so it is never closed twice.
+                         [&dir](uv_fs_t &) noexcept { dir.reset(); })
         .or_fail();
     dir.reset();
 }
@@ -381,20 +374,20 @@ Task<void, Error> fs::closedir(fs::DirHandle &dir, EventLoop &loop) {
 // Stat operations
 // ============================================================================
 
-Task<fs::FileStats, Error> fs::stat(std::string_view path, EventLoop &loop) {
+Task<fs::FileStats, Error> fs::stat(loia::StrView path, EventLoop &loop) {
     return run_fs<fs::FileStats>(
-        [p = std::string(path), &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_stat(loop, req, p.c_str(), cb); },
+        [p = loia::String(path)](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_stat(native, req, p.c_str(), cb); },
         [](uv_fs_t &req) { return to_file_stats(req.statbuf); }, loop);
 }
 
 Task<fs::FileStats, Error> fs::fstat(i32 fd, EventLoop &loop) {
-    return run_fs<fs::FileStats>([fd, &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_fstat(loop, req, fd, cb); },
+    return run_fs<fs::FileStats>([fd](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_fstat(native, req, fd, cb); },
                                  [](uv_fs_t &req) { return to_file_stats(req.statbuf); }, loop);
 }
 
-Task<fs::FileStats, Error> fs::lstat(std::string_view path, EventLoop &loop) {
+Task<fs::FileStats, Error> fs::lstat(loia::StrView path, EventLoop &loop) {
     return run_fs<fs::FileStats>(
-        [p = std::string(path), &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_lstat(loop, req, p.c_str(), cb); },
+        [p = loia::String(path)](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_lstat(native, req, p.c_str(), cb); },
         [](uv_fs_t &req) { return to_file_stats(req.statbuf); }, loop);
 }
 
@@ -402,16 +395,16 @@ Task<fs::FileStats, Error> fs::lstat(std::string_view path, EventLoop &loop) {
 // Operations with typed results
 // ============================================================================
 
-Task<std::string, Error> fs::mkdtemp(std::string_view tpl, EventLoop &loop) {
-    return run_fs<std::string>(
-        [t = std::string(tpl), &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_mkdtemp(loop, req, t.c_str(), cb); },
-        [](uv_fs_t &req) -> std::string { return req.path ? req.path : ""; }, loop,
+Task<loia::String, Error> fs::mkdtemp(loia::StrView tpl, EventLoop &loop) {
+    return run_fs<loia::String>(
+        [t = loia::String(tpl)](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_mkdtemp(native, req, t.c_str(), cb); },
+        [](uv_fs_t &req) -> loia::String { return req.path ? req.path : ""; }, loop,
         [](uv_fs_t &req) noexcept { discard_directory(req.path); });
 }
 
-Task<fs::MkstempResult, Error> fs::mkstemp(std::string_view tpl, EventLoop &loop) {
+Task<fs::MkstempResult, Error> fs::mkstemp(loia::StrView tpl, EventLoop &loop) {
     return run_fs<fs::MkstempResult>(
-        [t = std::string(tpl), &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_mkstemp(loop, req, t.c_str(), cb); },
+        [t = loia::String(tpl)](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_mkstemp(native, req, t.c_str(), cb); },
         [](uv_fs_t &req) -> fs::MkstempResult { return {static_cast<i32>(req.result), req.path ? req.path : ""}; }, loop,
         [](uv_fs_t &req) noexcept {
             discard_fd(static_cast<uv_file>(req.result));
@@ -420,38 +413,40 @@ Task<fs::MkstempResult, Error> fs::mkstemp(std::string_view tpl, EventLoop &loop
 }
 
 Task<i64, Error> fs::sendfile(i32 out_fd, i32 in_fd, i64 in_offset, usize length, EventLoop &loop) {
-    return run_fs<i64>([out_fd, in_fd, in_offset, length,
-                        &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_sendfile(loop, req, out_fd, in_fd, in_offset, length, cb); },
-                       [](uv_fs_t &req) -> i64 { return req.result; }, loop);
+    return run_fs<i64>(
+        [out_fd, in_fd, in_offset, length](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) {
+            return uv::fs_sendfile(native, req, out_fd, in_fd, in_offset, length, cb);
+        },
+        [](uv_fs_t &req) -> i64 { return req.result; }, loop);
 }
 
-Task<std::string, Error> fs::readlink(std::string_view path, EventLoop &loop) {
-    return run_fs<std::string>(
-        [p = std::string(path), &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_readlink(loop, req, p.c_str(), cb); },
-        [](uv_fs_t &req) -> Result<std::string> {
+Task<loia::String, Error> fs::readlink(loia::StrView path, EventLoop &loop) {
+    return run_fs<loia::String>(
+        [p = loia::String(path)](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_readlink(native, req, p.c_str(), cb); },
+        [](uv_fs_t &req) -> Result<loia::String> {
             if (!req.ptr) {
                 return outcome_error(Error::k_io_error);
             }
-            return std::string(static_cast<const char *>(req.ptr));
+            return loia::String(static_cast<const char *>(req.ptr));
         },
         loop);
 }
 
-Task<std::string, Error> fs::realpath(std::string_view path, EventLoop &loop) {
-    return run_fs<std::string>(
-        [p = std::string(path), &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_realpath(loop, req, p.c_str(), cb); },
-        [](uv_fs_t &req) -> Result<std::string> {
+Task<loia::String, Error> fs::realpath(loia::StrView path, EventLoop &loop) {
+    return run_fs<loia::String>(
+        [p = loia::String(path)](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_realpath(native, req, p.c_str(), cb); },
+        [](uv_fs_t &req) -> Result<loia::String> {
             if (!req.ptr) {
                 return outcome_error(Error::k_io_error);
             }
-            return std::string(static_cast<const char *>(req.ptr));
+            return loia::String(static_cast<const char *>(req.ptr));
         },
         loop);
 }
 
-Task<fs::FsStats, Error> fs::statfs(std::string_view path, EventLoop &loop) {
+Task<fs::FsStats, Error> fs::statfs(loia::StrView path, EventLoop &loop) {
     return run_fs<fs::FsStats>(
-        [p = std::string(path), &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_statfs(loop, req, p.c_str(), cb); },
+        [p = loia::String(path)](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_statfs(native, req, p.c_str(), cb); },
         [](uv_fs_t &req) -> Result<fs::FsStats> {
             auto *s = static_cast<uv_statfs_t *>(req.ptr);
             if (!s) {
@@ -477,38 +472,38 @@ Task<fs::FsStats, Error> fs::statfs(std::string_view path, EventLoop &loop) {
         loop);
 }
 
-Task<i32, Error> fs::open(std::string_view path, i32 flags, i32 mode, EventLoop &loop) {
-    return run_fs<i32>([p = std::string(path), flags, mode,
-                        &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_open(loop, req, p.c_str(), flags, mode, cb); },
+Task<i32, Error> fs::open(loia::StrView path, i32 flags, i32 mode, EventLoop &loop) {
+    return run_fs<i32>([p = loia::String(path), flags, mode](uv_loop_t &native, uv_fs_t &req,
+                                                             uv_fs_cb cb) { return uv::fs_open(native, req, p.c_str(), flags, mode, cb); },
                        [](uv_fs_t &req) -> i32 { return static_cast<i32>(req.result); }, loop,
                        [](uv_fs_t &req) noexcept { discard_fd(static_cast<uv_file>(req.result)); });
 }
 
-Task<usize, Error> fs::read(i32 fd, std::span<char> buf, i64 offset, EventLoop &loop) {
-    auto storage = std::make_shared<uv_buf_t>(uv_buf_init(buf.data(), static_cast<u32>(buf.size())));
+Task<usize, Error> fs::read(i32 fd, loia::Span<char> buf, i64 offset, EventLoop &loop) {
+    auto storage = loia::make_arc<uv_buf_t>(uv_buf_init(buf.data(), static_cast<u32>(buf.size())));
 
-    return run_fs<usize>(
-        [fd, storage, offset, &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_read(loop, req, fd, storage.get(), 1, offset, cb); },
-        [](uv_fs_t &req) -> usize { return static_cast<usize>(req.result); }, loop);
+    return run_fs<usize>([fd, storage, offset](uv_loop_t &native, uv_fs_t &req,
+                                               uv_fs_cb cb) { return uv::fs_read(native, req, fd, storage.get(), 1, offset, cb); },
+                         [](uv_fs_t &req) -> usize { return static_cast<usize>(req.result); }, loop);
 }
 
-Task<usize, Error> fs::write(i32 fd, std::span<const char> buf, i64 offset, EventLoop &loop) {
-    auto storage = std::make_shared<uv_buf_t>(uv_buf_init(const_cast<char *>(buf.data()), static_cast<u32>(buf.size())));
+Task<usize, Error> fs::write(i32 fd, loia::Span<const char> buf, i64 offset, EventLoop &loop) {
+    auto storage = loia::make_arc<uv_buf_t>(uv_buf_init(const_cast<char *>(buf.data()), static_cast<u32>(buf.size())));
 
-    return run_fs<usize>(
-        [fd, storage, offset, &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_write(loop, req, fd, storage.get(), 1, offset, cb); },
-        [](uv_fs_t &req) -> usize { return static_cast<usize>(req.result); }, loop);
+    return run_fs<usize>([fd, storage, offset](uv_loop_t &native, uv_fs_t &req,
+                                               uv_fs_cb cb) { return uv::fs_write(native, req, fd, storage.get(), 1, offset, cb); },
+                         [](uv_fs_t &req) -> usize { return static_cast<usize>(req.result); }, loop);
 }
 
 // ============================================================================
 // Directory enumeration
 // ============================================================================
 
-Task<std::vector<fs::Dirent>, Error> fs::scandir(std::string_view path, EventLoop &loop) {
-    return run_fs<std::vector<fs::Dirent>>(
-        [p = std::string(path), &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_scandir(loop, req, p.c_str(), 0, cb); },
-        [](uv_fs_t &req) -> Result<std::vector<fs::Dirent>> {
-            std::vector<fs::Dirent> out;
+Task<loia::Vec<fs::Dirent>, Error> fs::scandir(loia::StrView path, EventLoop &loop) {
+    return run_fs<loia::Vec<fs::Dirent>>(
+        [p = loia::String(path)](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_scandir(native, req, p.c_str(), 0, cb); },
+        [](uv_fs_t &req) -> Result<loia::Vec<fs::Dirent>> {
+            loia::Vec<fs::Dirent> out;
             uv_dirent_t ent;
             while (true) {
                 auto err = uv::fs_scandir_next(req, ent);
@@ -516,7 +511,7 @@ Task<std::vector<fs::Dirent>, Error> fs::scandir(std::string_view path, EventLoo
                     break;
                 }
                 if (err) {
-                    return Result<std::vector<fs::Dirent>>(outcome_error(err));
+                    return Result<loia::Vec<fs::Dirent>>(outcome_error(err));
                 }
 
                 fs::Dirent d;
@@ -524,21 +519,21 @@ Task<std::vector<fs::Dirent>, Error> fs::scandir(std::string_view path, EventLoo
                     d.name = ent.name;
                 }
                 d.kind = map_dirent(ent.type);
-                out.push_back(std::move(d));
+                out.push_back(loia::move(d));
             }
             return out;
         },
         loop);
 }
 
-Task<fs::DirHandle, Error> fs::opendir(std::string_view path, EventLoop &loop) {
+Task<fs::DirHandle, Error> fs::opendir(loia::StrView path, EventLoop &loop) {
     return run_fs<fs::DirHandle>(
-        [p = std::string(path), &loop](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_opendir(loop, req, p.c_str(), cb); },
+        [p = loia::String(path)](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) { return uv::fs_opendir(native, req, p.c_str(), cb); },
         [](uv_fs_t &req) { return fs::DirHandle::from_native(req.ptr); }, loop,
         [](uv_fs_t &req) noexcept { discard_dir_handle(static_cast<uv_dir_t *>(req.ptr)); });
 }
 
-Task<std::vector<fs::Dirent>, Error> fs::readdir(fs::DirHandle &dir, EventLoop &loop) {
+Task<loia::Vec<fs::Dirent>, Error> fs::readdir(fs::DirHandle &dir, EventLoop &loop) {
     if (!dir.valid()) {
         co_await fail(Error::k_invalid_argument);
     }
@@ -564,14 +559,16 @@ Task<std::vector<fs::Dirent>, Error> fs::readdir(fs::DirHandle &dir, EventLoop &
     } guard{dir.reading};
 
     constexpr usize entry_count = 64;
-    auto entries_storage = std::make_shared<std::vector<uv_dirent_t>>(entry_count);
+    auto entries_storage = loia::make_arc<loia::Vec<uv_dirent_t>>(entry_count);
     dir_ptr->dirents = entries_storage->data();
     dir_ptr->nentries = entries_storage->size();
 
-    co_return co_await run_fs<std::vector<fs::Dirent>>(
-        [&](uv_fs_t &req, uv_fs_cb cb) { return uv::fs_readdir(loop, req, *static_cast<uv_dir_t *>(dir.native_handle()), cb); },
+    co_return co_await run_fs<loia::Vec<fs::Dirent>>(
+        [&dir](uv_loop_t &native, uv_fs_t &req, uv_fs_cb cb) {
+            return uv::fs_readdir(native, req, *static_cast<uv_dir_t *>(dir.native_handle()), cb);
+        },
         [entries_storage](uv_fs_t &req) {
-            std::vector<fs::Dirent> out;
+            loia::Vec<fs::Dirent> out;
             auto *d = static_cast<uv_dir_t *>(req.ptr);
             if (d == nullptr) {
                 return out;
@@ -584,7 +581,7 @@ Task<std::vector<fs::Dirent>, Error> fs::readdir(fs::DirHandle &dir, EventLoop &
                     de.name = ent.name;
                 }
                 de.kind = map_dirent(ent.type);
-                out.push_back(std::move(de));
+                out.push_back(loia::move(de));
             }
             return out;
         },
@@ -601,7 +598,7 @@ static auto run_sync_fs(Fn &&fn, Map &&map) {
 
 template <typename Fn>
 static Error run_sync_fs(Fn &&fn) {
-    return run_sync_fs(std::forward<Fn>(fn), [](i32 r) -> Error {
+    return run_sync_fs(loia::forward<Fn>(fn), [](i32 r) -> Error {
         if (r < 0) {
             return uv::status_to_error(r);
         }
@@ -609,8 +606,8 @@ static Error run_sync_fs(Fn &&fn) {
     });
 }
 
-Result<i32> fs::sync::open(std::string_view path, i32 flags, i32 mode) {
-    std::string p(path);
+Result<i32> fs::sync::open(loia::StrView path, i32 flags, i32 mode) {
+    loia::String p(path);
     return run_sync_fs([&](uv_fs_t &req) { return uv::fs_open_sync(req, p.c_str(), flags, mode); },
                        [](i32 r) -> Result<i32> {
                            if (r < 0) {
@@ -620,7 +617,7 @@ Result<i32> fs::sync::open(std::string_view path, i32 flags, i32 mode) {
                        });
 }
 
-Result<usize> fs::sync::read(i32 fd, std::span<char> buf, i64 offset) {
+Result<usize> fs::sync::read(i32 fd, loia::Span<char> buf, i64 offset) {
     uv_buf_t uv_buf = uv_buf_init(buf.data(), static_cast<u32>(buf.size()));
     return run_sync_fs([&](uv_fs_t &req) { return uv::fs_read_sync(req, fd, &uv_buf, 1, offset); },
                        [](i32 r) -> Result<usize> {
@@ -631,7 +628,7 @@ Result<usize> fs::sync::read(i32 fd, std::span<char> buf, i64 offset) {
                        });
 }
 
-Result<usize> fs::sync::write(i32 fd, std::span<const char> buf, i64 offset) {
+Result<usize> fs::sync::write(i32 fd, loia::Span<const char> buf, i64 offset) {
     uv_buf_t uv_buf = uv_buf_init(const_cast<char *>(buf.data()), static_cast<u32>(buf.size()));
     return run_sync_fs([&](uv_fs_t &req) { return uv::fs_write_sync(req, fd, &uv_buf, 1, offset); },
                        [](i32 r) -> Result<usize> {
@@ -646,16 +643,16 @@ Error fs::sync::close(i32 fd) {
     return run_sync_fs([&](uv_fs_t &req) { return uv::fs_close_sync(req, fd); });
 }
 
-Result<std::string> fs::sync::read_to_string(std::string_view path) {
-    auto fd = open(path, UV_FS_O_RDONLY);
+Result<loia::String> fs::sync::read_to_string(loia::StrView path) {
+    auto fd = open(path, uv::k_fs_o_rdonly);
     if (!fd) {
         return outcome_error(fd.error());
     }
 
-    std::string content;
+    loia::String content;
     char buf[4096];
     while (true) {
-        auto n = read(*fd, std::span<char>(buf, sizeof(buf)));
+        auto n = read(*fd, loia::Span<char>(buf, sizeof(buf)));
         if (!n) {
             close(*fd);
             return outcome_error(n.error());
@@ -670,18 +667,18 @@ Result<std::string> fs::sync::read_to_string(std::string_view path) {
     return content;
 }
 
-Result<std::string> fs::sync::read_to_string(std::string_view path, usize max_bytes) {
-    auto fd = open(path, UV_FS_O_RDONLY);
+Result<loia::String> fs::sync::read_to_string(loia::StrView path, usize max_bytes) {
+    auto fd = open(path, uv::k_fs_o_rdonly);
     if (!fd) {
         return outcome_error(fd.error());
     }
 
-    std::string content;
-    content.reserve(std::min<usize>(max_bytes, 4096));
+    loia::String content;
+    content.reserve(loia::min<usize>(max_bytes, 4096));
     char buf[4096];
     while (content.size() < max_bytes) {
         const auto remaining = max_bytes - content.size();
-        auto n = read(*fd, std::span<char>(buf, std::min<usize>(sizeof(buf), remaining)));
+        auto n = read(*fd, loia::Span<char>(buf, loia::min<usize>(sizeof(buf), remaining)));
         if (!n) {
             close(*fd);
             return outcome_error(n.error());

@@ -1,19 +1,26 @@
-#include "util.h"
+module lighter.http;
 
-#include <cctype>
-#include <string>
-
-#include <lighter/types.hpp>
+import loia.core;
+import loia.text;
+import loia.containers.seq;
 
 namespace lighter::http::detail {
 
-bool iequals(std::string_view lhs, std::string_view rhs) noexcept {
+namespace {
+
+constexpr char to_lower_ascii(char ch) noexcept { return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch + ('a' - 'A')) : ch; }
+
+constexpr bool is_space_ascii(char ch) noexcept { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f'; }
+
+} // namespace
+
+bool iequals(loia::StrView lhs, loia::StrView rhs) noexcept {
     if (lhs.size() != rhs.size()) {
         return false;
     }
 
     for (usize i = 0; i < lhs.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(lhs[i])) != std::tolower(static_cast<unsigned char>(rhs[i]))) {
+        if (to_lower_ascii(lhs[i]) != to_lower_ascii(rhs[i])) {
             return false;
         }
     }
@@ -21,54 +28,55 @@ bool iequals(std::string_view lhs, std::string_view rhs) noexcept {
     return true;
 }
 
-void upsert_header(std::vector<Header> &headers, std::string name, std::string value) {
+void upsert_header(loia::Vec<Header> &headers, loia::String name, loia::String value) {
     for (auto &item : headers) {
         if (iequals(item.name, name)) {
-            item.name = std::move(name);
-            item.value = std::move(value);
+            item.name = loia::move(name);
+            item.value = loia::move(value);
             return;
         }
     }
 
-    headers.push_back({std::move(name), std::move(value)});
+    headers.push_back({loia::move(name), loia::move(value)});
 }
 
-void insert_header(std::vector<Header> &headers, std::string name, std::string value) {
+void insert_header(loia::Vec<Header> &headers, loia::String name, loia::String value) {
     for (const auto &item : headers) {
         if (iequals(item.name, name)) {
             return;
         }
     }
 
-    headers.push_back({std::move(name), std::move(value)});
+    headers.push_back({loia::move(name), loia::move(value)});
 }
 
-std::string trim_ascii(std::string_view text) {
+loia::String trim_ascii(loia::StrView text) {
     usize begin = 0;
     usize end = text.size();
-    while (begin < end && std::isspace(static_cast<unsigned char>(text[begin]))) {
+    while (begin < end && is_space_ascii(text[begin])) {
         ++begin;
     }
-    while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1]))) {
+    while (end > begin && is_space_ascii(text[end - 1])) {
         --end;
     }
-    return std::string(text.substr(begin, end - begin));
+    return loia::String(text.substr(begin, end - begin));
 }
 
-std::string lower_ascii(std::string_view text) {
-    std::string out(text);
+loia::String lower_ascii(loia::StrView text) {
+    loia::String out(text);
     for (auto &ch : out) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        ch = to_lower_ascii(ch);
     }
     return out;
 }
 
-std::string percent_encode(std::string_view text) {
+loia::String percent_encode(loia::StrView text) {
     constexpr char hex[] = "0123456789ABCDEF";
 
-    std::string out;
+    loia::String out;
     out.reserve(text.size() * 3);
-    for (unsigned char ch : text) {
+    for (char raw : text) {
+        const auto ch = static_cast<u8>(raw);
         const bool unreserved = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' ||
                                 ch == '_' || ch == '.' || ch == '~';
         if (unreserved) {
@@ -84,8 +92,8 @@ std::string percent_encode(std::string_view text) {
     return out;
 }
 
-std::string encode_pairs(const std::vector<QueryParam> &pairs) {
-    std::string out;
+loia::String encode_pairs(loia::Span<const QueryParam> pairs) {
+    loia::String out;
     bool first = true;
     for (const auto &pair : pairs) {
         if (!first) {
@@ -99,14 +107,15 @@ std::string encode_pairs(const std::vector<QueryParam> &pairs) {
     return out;
 }
 
-std::string base64_encode(std::string_view text) {
-    constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
+loia::String base64_encode(loia::StrView text) {
+    constexpr loia::StrView alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    loia::String out;
     out.reserve((text.size() + 2) / 3 * 4);
     u32 pending = 0;
-    unsigned bits = 0;
-    for (unsigned char byte : text) {
-        pending = (pending << 8) | byte;
+    u32 bits = 0;
+    for (char raw : text) {
+        const auto byte_val = static_cast<u8>(raw);
+        pending = (pending << 8) | byte_val;
         bits += 8;
         while (bits >= 6) {
             bits -= 6;
@@ -115,7 +124,7 @@ std::string base64_encode(std::string_view text) {
     }
     if (bits != 0) {
         out.push_back(alphabet[(pending << (6 - bits)) & 63]);
-        out.append(4 - out.size() % 4, '=');
+        out.append_repeated('=', 4 - out.size() % 4);
     }
     return out;
 }

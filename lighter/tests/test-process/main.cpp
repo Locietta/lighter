@@ -1,14 +1,10 @@
-#include <cstdio>
-#include <memory>
-#include <semaphore>
-#include <string>
-#include <string_view>
-#include <tuple>
-#include <utility>
+#include <stdio.h>
 
-#include <lighter/async/async.h>
-#include <lighter/utils/fs.h>
-#include <lighter/utils/panic.h>
+import lighter.async;
+import loia.core;
+import loia.mem;
+import loia.text;
+import loia.sys;
 
 namespace {
 
@@ -18,8 +14,9 @@ constexpr usize k_output_size = 4 * 64 * 1024 + 17;
 
 Task<> exercise_full_pipe() {
     Process::Options opts;
-    opts.file = executable_path().string();
-    opts.args = {opts.file, "--large-output"};
+    opts.file = executable_path();
+    opts.args.push_back(opts.file);
+    opts.args.push_back("--large-output");
     opts.creation.windows_hide = true;
     opts.streams = {Process::Stdio::ignore(), Process::Stdio::pipe(false, true), Process::Stdio::ignore()};
     auto child = Process::spawn(opts);
@@ -31,7 +28,7 @@ Task<> exercise_full_pipe() {
     const auto first = co_await output.read_chunk();
     check(first && !first->empty(), "first pipe chunk");
     co_await yield();
-    std::string bytes(first->data(), first->size());
+    loia::String bytes(first->data(), first->size());
     output.consume(first->size());
     for (;;) {
         auto part = co_await output.read();
@@ -44,7 +41,7 @@ Task<> exercise_full_pipe() {
     }
     auto status = co_await child->proc.wait();
     check(status && status->status == 0 && status->term_signal == 0, "large writer exited");
-    check(bytes == std::string(k_output_size, 'x'), "resume after a full ring without dropping input");
+    check(bytes == loia::String::repeated('x', k_output_size), "resume after a full ring without dropping input");
 }
 
 Task<> cancel_after_ready(Pipe &output, CancellationSource &source) {
@@ -56,8 +53,9 @@ Task<> cancel_after_ready(Pipe &output, CancellationSource &source) {
 Task<bool> exercise_process() {
     co_await exercise_full_pipe();
     Process::Options opts;
-    opts.file = executable_path().string();
-    opts.args = {opts.file, "--child"};
+    opts.file = executable_path();
+    opts.args.push_back(opts.file);
+    opts.args.push_back("--child");
     opts.creation.windows_hide = true;
     opts.streams = {Process::Stdio::pipe(true, false), Process::Stdio::pipe(false, true), Process::Stdio::ignore()};
     auto child = Process::spawn(opts);
@@ -74,20 +72,26 @@ Task<bool> exercise_process() {
 }
 
 Task<bool> exercise_queue() {
-    auto result = co_await queue([value = std::make_unique<int>(42)] { return *value; });
+    auto result = co_await queue([value = loia::make_box<int>(42)] { return *value; });
     check(result && *result == 42, "worker must retain its move-only capture");
 
     CancellationSource source;
-    std::binary_semaphore stop{0};
+    loia::Mutex<bool> stopped{false};
+    loia::CondVar stop;
     bool joined = false;
     auto work = queue(
-        [relay = EventLoop::current().create_relay(), &source, &stop, &joined]() mutable {
+        [relay = EventLoop::current().create_relay(), &source, &stop, &stopped, &joined]() mutable {
             relay.send([&source] { source.cancel(); });
-            stop.acquire();
+            auto guard = stopped.lock();
+            stop.wait(guard, [](bool done) { return done; });
             joined = true;
         },
-        [&stop] { stop.release(); });
-    auto cancelled = co_await with_token(std::move(work), source.token());
+        [&stop, &stopped] {
+            auto guard = stopped.lock();
+            *guard = true;
+            stop.notify_one();
+        });
+    auto cancelled = co_await with_token(loia::move(work), source.token());
     check(cancelled.is_cancelled() && joined, "running work must finish before cancellation is reported");
     co_return true;
 }
@@ -95,14 +99,14 @@ Task<bool> exercise_queue() {
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc == 2 && std::string_view(argv[1]) == "--large-output") {
-        const std::string output(k_output_size, 'x');
-        return std::fwrite(output.data(), 1, output.size(), stdout) == output.size() ? 0 : 1;
+    if (argc == 2 && loia::StrView(argv[1]) == "--large-output") {
+        const auto output = loia::String::repeated('x', k_output_size);
+        return ::fwrite(output.data(), 1, output.size(), stdout) == output.size() ? 0 : 1;
     }
-    if (argc == 2 && std::string_view(argv[1]) == "--child") {
-        std::putchar('!');
-        std::fflush(stdout);
-        std::ignore = std::getchar();
+    if (argc == 2 && loia::StrView(argv[1]) == "--child") {
+        ::putchar('!');
+        ::fflush(stdout);
+        (void) ::getchar();
         return 0;
     }
     auto env = lighter::os_environ();

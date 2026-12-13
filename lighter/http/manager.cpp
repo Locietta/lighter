@@ -1,32 +1,23 @@
-#include "manager.h"
+module lighter.http;
 
-#include <cstdio>
-#include <cstdlib>
-#include <format>
-#include <memory>
-#include <mutex>
-#include <string_view>
-#include <unordered_map>
-#include <utility>
-#include <vector>
-
-#include <lighter/async/detail/libuv_helper.h>
-#include <lighter/http/inflight_request.h>
-#include <lighter/http/runtime.h>
+import :detail;
+import lighter.internal.curl;
+import lighter.internal.uv;
+import loia.core;
+import loia.mem;
+import loia.text;
+import loia.containers.seq;
+import loia.containers.hash;
+import loia.sys;
 
 namespace lighter::http {
 
 namespace {
 
-using manager_table = std::unordered_map<EventLoop *, std::unique_ptr<Manager>>;
+using manager_map = loia::HashMap<EventLoop *, loia::Box<Manager>>;
 
-auto &table_mutex() {
-    static std::mutex lock;
-    return lock;
-}
-
-auto &managers() {
-    static manager_table table;
+loia::Mutex<manager_map> &manager_table() {
+    static loia::Mutex<manager_map> table;
     return table;
 }
 
@@ -43,34 +34,38 @@ struct Manager::socket_context {
     Manager *owner = nullptr;
 };
 
-Manager::Manager(EventLoop &loop, curl::MultiHandle handle) noexcept : bound_loop(&loop), multi(std::move(handle)) {
+Manager::Manager(CreateTag, EventLoop &loop, curl::MultiHandle handle) noexcept : bound_loop(&loop), multi(loia::move(handle)) {
     timer = new timer_context();
     timer->owner = this;
-    uv::timer_init(loop, timer->handle);
+    uv::timer_init(uv::from_native_loop(loop.native_handle()), timer->handle);
     timer->handle.data = timer;
 }
 
-std::expected<void, Error> Manager::initialize() {
+loia::Expected<void, Error> Manager::initialize() {
     if (auto err = curl::multi_setopt(multi.get(), CURLMOPT_SOCKETFUNCTION, &Manager::on_curl_socket); !curl::ok(err)) {
-        return std::unexpected(Error::from_curl(err, std::format("failed to register curl socket callback: {}", curl::message(err))));
+        return loia::Unexpected(
+            detail::error_from_curl(err, loia::format("failed to register curl socket callback: {}", curl::message(err))));
     }
 
     if (auto err = curl::multi_setopt(multi.get(), CURLMOPT_SOCKETDATA, static_cast<void *>(this)); !curl::ok(err)) {
-        return std::unexpected(Error::from_curl(err, std::format("failed to register curl socket callback data: {}", curl::message(err))));
+        return loia::Unexpected(
+            detail::error_from_curl(err, loia::format("failed to register curl socket callback data: {}", curl::message(err))));
     }
 
     if (auto err = curl::multi_setopt(multi.get(), CURLMOPT_TIMERFUNCTION, &Manager::on_curl_timeout); !curl::ok(err)) {
-        return std::unexpected(Error::from_curl(err, std::format("failed to register curl timer callback: {}", curl::message(err))));
+        return loia::Unexpected(
+            detail::error_from_curl(err, loia::format("failed to register curl timer callback: {}", curl::message(err))));
     }
 
     if (auto err = curl::multi_setopt(multi.get(), CURLMOPT_TIMERDATA, static_cast<void *>(this)); !curl::ok(err)) {
-        return std::unexpected(Error::from_curl(err, std::format("failed to register curl timer callback data: {}", curl::message(err))));
+        return loia::Unexpected(
+            detail::error_from_curl(err, loia::format("failed to register curl timer callback data: {}", curl::message(err))));
     }
 
     return {};
 }
 
-Manager::~Manager() {
+Manager::~Manager() noexcept {
     close_watchers();
     if (multi) {
         [[maybe_unused]] auto socket_cb = curl::multi_setopt(multi.get(), CURLMOPT_SOCKETFUNCTION, nullptr);
@@ -81,30 +76,29 @@ Manager::~Manager() {
     }
 }
 
-std::expected<std::reference_wrapper<Manager>, Error> Manager::try_for_loop(EventLoop &loop) {
+loia::Expected<Manager &, Error> Manager::try_for_loop(EventLoop &loop) {
     if (auto code = detail::ensure_curl_runtime(); !curl::ok(code)) {
-        return std::unexpected(Error::from_curl(code));
+        return loia::Unexpected(detail::error_from_curl(code));
     }
 
-    std::scoped_lock lock(table_mutex());
-    auto &table = managers();
+    auto table = manager_table().lock();
 
-    if (auto it = table.find(&loop); it != table.end()) {
+    if (auto it = table->find(&loop); it != table->end()) {
         return *it->second;
     }
 
     auto multi = curl::MultiHandle::create();
     if (!multi) {
-        return std::unexpected(Error::from_curl(CURLE_FAILED_INIT, "failed to create curl multi handle"));
+        return loia::Unexpected(detail::error_from_curl(CURLE_FAILED_INIT, "failed to create curl multi handle"));
     }
 
-    auto created = std::unique_ptr<Manager>(new Manager(loop, std::move(multi)));
+    auto created = loia::make_box<Manager>(CreateTag{}, loop, loia::move(multi));
     if (auto init = created->initialize(); !init) {
-        return std::unexpected(std::move(init.error()));
+        return loia::Unexpected(loia::move(init.error()));
     }
 
     auto &out = *created;
-    table.emplace(&loop, std::move(created));
+    table->emplace(&loop, loia::move(created));
     loop.on_destroy([loop_ptr = &loop] { Manager::unregister_loop(*loop_ptr); });
     return out;
 }
@@ -112,15 +106,20 @@ std::expected<std::reference_wrapper<Manager>, Error> Manager::try_for_loop(Even
 Manager &Manager::for_loop(EventLoop &loop) {
     auto out = try_for_loop(loop);
     if (!out) {
-        std::fprintf(stderr, "fatal: %s\n", out.error().message().c_str());
-        std::abort();
+        lighter::panic(out.error().message().view());
     }
-    return out->get();
+    return *out;
 }
 
 void Manager::unregister_loop(EventLoop &loop) {
-    std::scoped_lock lock(table_mutex());
-    managers().erase(&loop);
+    loia::Optional<loia::Box<Manager>> removed;
+    {
+        auto table = manager_table().lock();
+        if (auto it = table->find(&loop); it != table->end()) {
+            removed.emplace(loia::move(it->second));
+            table->erase(&loop);
+        }
+    }
 }
 
 curl::MultiError Manager::add_request(CURL *easy) noexcept {
@@ -140,19 +139,19 @@ curl::MultiError Manager::remove_request(CURL *easy) noexcept {
 }
 
 void Manager::drive_timeout() noexcept {
-    int running = 0;
-    [[maybe_unused]] auto err = curl::multi_socket_action(multi.get(), CURL_SOCKET_TIMEOUT, 0, &running);
+    i32 running = 0;
+    [[maybe_unused]] auto err = curl::multi_socket_action(multi.get(), curl::k_socket_timeout, 0, &running);
     drain_completed();
 }
 
 void Manager::drive_timeout_arming(void *arming_request) noexcept {
-    int running = 0;
-    [[maybe_unused]] auto err = curl::multi_socket_action(multi.get(), CURL_SOCKET_TIMEOUT, 0, &running);
+    i32 running = 0;
+    [[maybe_unused]] auto err = curl::multi_socket_action(multi.get(), curl::k_socket_timeout, 0, &running);
     drain_completed_arming(arming_request);
 }
 
-void Manager::drive_socket(curl_socket_t socket, int flags) noexcept {
-    int running = 0;
+void Manager::drive_socket(curl_socket_t socket, i32 flags) noexcept {
+    i32 running = 0;
     [[maybe_unused]] auto err = curl::multi_socket_action(multi.get(), socket, flags, &running);
     drain_completed();
 }
@@ -162,8 +161,8 @@ void Manager::drain_completed() noexcept { drain_completed_impl(nullptr); }
 void Manager::drain_completed_arming(void *arming_request) noexcept { drain_completed_impl(arming_request); }
 
 void Manager::drain_completed_impl(void *arming_request) noexcept {
-    std::vector<std::pair<detail::InflightRequestRef, Error>> deferred;
-    int pending = 0;
+    loia::Vec<loia::Pair<detail::InflightRequestRef, Error>> deferred;
+    i32 pending = 0;
     while (auto *msg = curl::multi_info_read(multi.get(), &pending)) {
         if (msg->msg != CURLMSG_DONE) {
             continue;
@@ -183,7 +182,7 @@ void Manager::drain_completed_impl(void *arming_request) noexcept {
         // The CURLMsg does not survive curl_multi_remove_handle, so copy the
         // transfer result before detaching the easy handle.
         const auto result = msg->data.result;
-        remove_request(easy);
+        [[maybe_unused]] auto removed = remove_request(easy);
         if (arming_request != nullptr && opaque == arming_request) {
             detail::mark_inflight_request_removed(request);
             detail::complete_inflight_request(request, result, true);
@@ -191,25 +190,25 @@ void Manager::drain_completed_impl(void *arming_request) noexcept {
         }
 
         detail::mark_inflight_request_removed(request);
-        deferred.emplace_back(std::move(request), Error::from_curl(result));
+        deferred.emplace_back(loia::move(request), detail::error_from_curl(result));
     }
 
     // Before anything is resumed below, while every queued transfer that is
     // still registered is known to own its easy handle.
-    for (auto &weak : std::exchange(unwatchable, {})) {
-        auto request = weak.lock();
-        if (!request || !request->registered || request->completed || request->request_released || !request->request.easy) {
+    for (auto &weak : loia::exchange(unwatchable, {})) {
+        auto request = weak.upgrade();
+        if (!request || !(*request)->registered || (*request)->completed || (*request)->request_released || !(*request)->request.easy) {
             continue;
         }
 
-        remove_request(request->request.easy.get());
+        [[maybe_unused]] auto removed = remove_request((*request)->request.easy.get());
         detail::mark_inflight_request_removed(request);
-        auto err = Error::from_curl(CURLE_FAILED_INIT, "failed to watch the transfer's socket on the event loop");
+        auto err = detail::error_from_curl(CURLE_FAILED_INIT, "failed to watch the transfer's socket on the event loop");
         if (arming_request != nullptr && detail::inflight_request_opaque(request) == arming_request) {
-            request->complete(std::move(err), false);
+            (*request)->complete(loia::move(err), false);
             continue;
         }
-        deferred.emplace_back(std::move(request), std::move(err));
+        deferred.emplace_back(loia::move(request), loia::move(err));
     }
 
     if (deferred.empty()) {
@@ -217,7 +216,7 @@ void Manager::drain_completed_impl(void *arming_request) noexcept {
     }
 
     for (auto &[request, err] : deferred) {
-        request->complete(std::move(err), true);
+        (*request)->complete(loia::move(err), true);
     }
 }
 
@@ -230,7 +229,8 @@ Manager::socket_context *Manager::ensure_socket(curl_socket_t socket) noexcept {
     context->socket = socket;
     context->owner = this;
 
-    if (auto err = uv::poll_init_socket(loop(), context->handle, static_cast<uv_os_sock_t>(socket)); err) {
+    if (auto err = uv::poll_init_socket(uv::from_native_loop(loop().native_handle()), context->handle, static_cast<uv_os_sock_t>(socket));
+        err) {
         delete context;
         return nullptr;
     }
@@ -246,15 +246,15 @@ void Manager::fail_unwatchable(CURL *easy) noexcept {
         return;
     }
     if (auto request = detail::retain_inflight_request(opaque)) {
-        unwatchable.push_back(request);
+        unwatchable.push_back((*request).downgrade());
     }
 }
 
-void Manager::update_socket(CURL *easy, curl_socket_t socket, int action, void *socketp) noexcept {
+void Manager::update_socket(CURL *easy, curl_socket_t socket, i32 action, void *socketp) noexcept {
     switch (action) {
-        case CURL_POLL_IN:
-        case CURL_POLL_OUT:
-        case CURL_POLL_INOUT: {
+        case curl::k_poll_in:
+        case curl::k_poll_out:
+        case curl::k_poll_inout: {
             auto *context = socketp ? static_cast<socket_context *>(socketp) : ensure_socket(socket);
             if (!context) {
                 fail_unwatchable(easy);
@@ -263,11 +263,11 @@ void Manager::update_socket(CURL *easy, curl_socket_t socket, int action, void *
 
             [[maybe_unused]] auto assign = curl::multi_assign(multi.get(), socket, static_cast<void *>(context));
 
-            int events = 0;
-            if (action != CURL_POLL_IN) {
+            i32 events = 0;
+            if (action != curl::k_poll_in) {
                 events |= UV_WRITABLE;
             }
-            if (action != CURL_POLL_OUT) {
+            if (action != curl::k_poll_out) {
                 events |= UV_READABLE;
             }
 
@@ -277,7 +277,7 @@ void Manager::update_socket(CURL *easy, curl_socket_t socket, int action, void *
             return;
         }
 
-        case CURL_POLL_REMOVE: {
+        case curl::k_poll_remove: {
             auto *context = socketp ? static_cast<socket_context *>(socketp) : nullptr;
             if (!context) {
                 if (auto it = sockets.find(socket); it != sockets.end()) {
@@ -343,7 +343,7 @@ void Manager::close_watchers() noexcept {
     }
 }
 
-int Manager::on_curl_socket(CURL *easy, curl_socket_t socket, int action, void *userp, void *socketp) noexcept {
+i32 Manager::on_curl_socket(CURL *easy, curl_socket_t socket, i32 action, void *userp, void *socketp) noexcept {
     auto *self = static_cast<Manager *>(userp);
     if (!self) {
         return 0;
@@ -353,7 +353,7 @@ int Manager::on_curl_socket(CURL *easy, curl_socket_t socket, int action, void *
     return 0;
 }
 
-int Manager::on_curl_timeout(CURLM *, long timeout_ms, void *userp) noexcept {
+i32 Manager::on_curl_timeout(CURLM *, long timeout_ms, void *userp) noexcept {
     auto *self = static_cast<Manager *>(userp);
     if (!self) {
         return 0;
@@ -363,21 +363,21 @@ int Manager::on_curl_timeout(CURLM *, long timeout_ms, void *userp) noexcept {
     return 0;
 }
 
-void Manager::on_uv_socket(uv_poll_t *handle, int status, int events) noexcept {
+void Manager::on_uv_socket(uv_poll_t *handle, i32 status, i32 events) noexcept {
     auto *context = static_cast<socket_context *>(handle->data);
     if (!context || !context->owner) {
         return;
     }
 
-    int flags = 0;
+    i32 flags = 0;
     if (status < 0) {
-        flags |= CURL_CSELECT_ERR;
+        flags |= curl::k_cselect_err;
     }
     if (events & UV_READABLE) {
-        flags |= CURL_CSELECT_IN;
+        flags |= curl::k_cselect_in;
     }
     if (events & UV_WRITABLE) {
-        flags |= CURL_CSELECT_OUT;
+        flags |= curl::k_cselect_out;
     }
 
     context->owner->drive_socket(context->socket, flags);

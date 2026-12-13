@@ -1,21 +1,16 @@
-#include <chrono>
-#include <string>
-#include <utility>
-#include <vector>
-
-#include <lighter/async/async.h>
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
+import lighter.async;
+import loia.core;
+import loia.text;
+import loia.containers.seq;
 
 namespace {
 
 using namespace lighter;
-using namespace std::chrono_literals;
 
 /// A single-shot Timer resumes its waiter exactly once.
-Task<void, Error> single_shot(std::vector<std::string> &log) {
+Task<void, Error> single_shot(loia::Vec<loia::String> &log) {
     auto timer = Timer::create();
-    timer.start(5ms);
+    timer.start(loia::Duration::ms(5));
     co_await timer.wait().or_fail();
     log.push_back("fired");
 }
@@ -25,7 +20,7 @@ Task<void, Error> single_shot(std::vector<std::string> &log) {
 /// counted rather than dropped, so the loop never misses one.
 Task<void, Error> repeating(i32 &ticks) {
     auto timer = Timer::create();
-    timer.start(1ms, 1ms);
+    timer.start(loia::Duration::ms(1), loia::Duration::ms(1));
     for (i32 i = 0; i < 5; ++i) {
         co_await timer.wait().or_fail();
         ticks += 1;
@@ -74,7 +69,7 @@ Task<void, Error> rejects_second_waiter(bool &first_ok, bool &second_rejected) {
         co_await first_waiting.wait();
         auto result = co_await timer.wait().catch_cancel();
         rejected = result.has_error() && result.error() == Error::k_connection_already_in_progress;
-        timer.start(0ms);
+        timer.start(loia::Duration::ms(0));
     };
 
     auto first = [&first_waiting](Timer &timer, bool &ok) -> Task<void, Error> {
@@ -91,9 +86,9 @@ Task<void, Error> rejects_second_waiter(bool &first_ok, bool &second_rejected) {
 
 /// yield() resumes on a later loop iteration, strictly after callbacks that
 /// were already queued when it suspended.
-Task<void, Error> yields_after_pending_work(std::vector<std::string> &log) {
+Task<void, Error> yields_after_pending_work(loia::Vec<loia::String> &log) {
     auto timer = Timer::create();
-    timer.start(0ms);
+    timer.start(loia::Duration::ms(0));
 
     co_await yield();
     log.push_back("yield");
@@ -105,11 +100,11 @@ Task<void, Error> yields_after_pending_work(std::vector<std::string> &log) {
 i32 run_all() {
     EventLoop loop;
 
-    std::vector<std::string> single_log;
+    loia::Vec<loia::String> single_log;
     i32 ticks = 0;
     bool resumed = false;
     bool observed_cancel = false;
-    std::vector<std::string> yield_log;
+    loia::Vec<loia::String> yield_log;
     bool first_ok = false;
     bool second_rejected = false;
 
@@ -121,7 +116,7 @@ i32 run_all() {
     loop.run();
 
     lighter::check(single_log.size() == 1 && single_log[0] == "fired", "single-shot Timer must fire exactly once");
-    lighter::check(ticks == 5, "repeating Timer must fire 5 times, got " + std::to_string(ticks));
+    lighter::check(ticks == 5, loia::format("repeating Timer must fire 5 times, got {}", ticks));
     lighter::check(!resumed, "a cancelled sleep must not resume its coroutine body");
     lighter::check(observed_cancel, "cancelling a pending Timer wait must surface as Cancellation");
     lighter::check(yield_log.size() == 2, "yield test must record both steps");

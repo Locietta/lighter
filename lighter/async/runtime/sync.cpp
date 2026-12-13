@@ -1,12 +1,12 @@
-#include "sync.h"
+module lighter.async;
 
-#include <lighter/utils/panic.h>
-#include <lighter/async/io/loop.h>
+import loia.core;
 
 namespace lighter {
 
 void SyncPrimitive::insert(WaitNode *link) {
-    LIGHTER_ASSERT(link != nullptr && link->resource == nullptr && link->prev == nullptr && link->next == nullptr);
+    detail::check_assert(link != nullptr && link->resource == nullptr && link->prev == nullptr && link->next == nullptr,
+                         "SyncPrimitive::insert requires detached WaitNode");
 
     link->resource = this;
 
@@ -21,7 +21,7 @@ void SyncPrimitive::insert(WaitNode *link) {
 }
 
 void SyncPrimitive::remove(WaitNode *link) {
-    LIGHTER_ASSERT(link != nullptr && link->resource == this);
+    detail::check_assert(link != nullptr && link->resource == this, "SyncPrimitive::remove requires WaitNode belonging to this primitive");
 
     if (link->prev) {
         link->prev->next = link->next;
@@ -41,7 +41,8 @@ void SyncPrimitive::remove(WaitNode *link) {
 }
 
 bool SyncPrimitive::resume_waiter(WaitNode &link) noexcept {
-    LIGHTER_ASSERT(link.parent != nullptr && EventLoop::has_current());
+    detail::check_assert(link.parent != nullptr && EventLoop::has_current(),
+                         "SyncPrimitive::resume_waiter requires parent and active EventLoop");
 
     auto *awaiting = link.parent;
     if (awaiting->is_cancelled()) {
@@ -54,7 +55,8 @@ bool SyncPrimitive::resume_waiter(WaitNode &link) noexcept {
 }
 
 bool SyncPrimitive::cancel_waiter(WaitNode &link) noexcept {
-    LIGHTER_ASSERT(link.parent != nullptr && EventLoop::has_current());
+    detail::check_assert(link.parent != nullptr && EventLoop::has_current(),
+                         "SyncPrimitive::cancel_waiter requires parent and active EventLoop");
 
     auto *awaiting = link.parent;
     if (awaiting->is_cancelled()) {

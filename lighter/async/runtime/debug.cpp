@@ -1,16 +1,13 @@
-#include "debug.h"
+module lighter.async;
 
-#include <cstdint>
-#include <format>
-#include <iterator>
-#include <string>
-#include <string_view>
-
-#include <lighter/async/runtime/walk.h>
+import loia.core;
+import loia.text;
 
 namespace lighter {
 
-static std::string_view label_of(AsyncNode::NodeKind value) {
+namespace {
+
+loia::StrView label_of(AsyncNode::NodeKind value) noexcept {
     using enum AsyncNode::NodeKind;
     switch (value) {
         case TASK: return "TASK";
@@ -24,7 +21,7 @@ static std::string_view label_of(AsyncNode::NodeKind value) {
     return "Unknown";
 }
 
-static std::string_view label_of(AsyncNode::State value) {
+loia::StrView label_of(AsyncNode::State value) noexcept {
     using enum AsyncNode::State;
     switch (value) {
         case PENDING: return "PENDING";
@@ -36,7 +33,7 @@ static std::string_view label_of(AsyncNode::State value) {
     return "Unknown";
 }
 
-static std::string_view label_of(SyncPrimitive::Kind value) {
+loia::StrView label_of(SyncPrimitive::Kind value) noexcept {
     using enum SyncPrimitive::Kind;
     switch (value) {
         case MUTEX: return "MUTEX";
@@ -47,33 +44,28 @@ static std::string_view label_of(SyncPrimitive::Kind value) {
     return "Unknown";
 }
 
-static std::string node_id(const void *node) { return std::format("n{:x}", reinterpret_cast<std::uintptr_t>(node)); }
+loia::String node_id(const void *node) { return loia::format("n{:x}", reinterpret_cast<loia::uptr>(node)); }
 
-static std::string_view basename(const char *path) {
+loia::StrView basename(const char *path) noexcept {
     if (!path || path[0] == '\0') {
         return {};
     }
-    std::string_view sv(path);
+    loia::StrView sv(path);
     auto pos = sv.find_last_of(R"(/\)");
-    return pos != std::string_view::npos ? sv.substr(pos + 1) : sv;
+    return pos.has_value() ? sv.substr(*pos + 1) : sv;
 }
 
-static void emit_async_node(const AsyncNode *node, std::string &out) {
-    auto file = basename(node->location.file);
-    std::string label;
+void emit_async_node(const AsyncNode *node, loia::StrBuf &out) {
+    auto file = basename(node->file);
+    loia::String label;
     if (!file.empty()) {
-        label = std::format(R"({}
-{}
-{}:{})",
-                            label_of(node->kind), label_of(node->state), file, node->location.line);
+        label = loia::format("{}\n{}\n{}:{}", label_of(node->kind), label_of(node->state), file, node->line);
     } else {
-        label = std::format(R"({}
-{})",
-                            label_of(node->kind), label_of(node->state));
+        label = loia::format("{}\n{}", label_of(node->kind), label_of(node->state));
     }
 
-    std::string_view shape = "box";
-    std::string_view color = "white";
+    loia::StrView shape = "box";
+    loia::StrView color = "white";
 
     if (node->is_task_frame()) {
         switch (node->state) {
@@ -92,31 +84,23 @@ static void emit_async_node(const AsyncNode *node, std::string &out) {
         color = R"("#FFDAB9")";
     }
 
-    std::format_to(std::back_inserter(out),
-                   R"(  {} [label="{}", shape={}, style=filled, fillcolor={}];
-)",
-                   node_id(node), label, shape, color);
+    loia::format_to(out, "  {} [label=\"{}\", shape={}, style=filled, fillcolor={}];\n", node_id(node), label, shape, color);
 }
 
-static void emit_sync_node(const SyncPrimitive *resource, std::string &out) {
-    auto file = basename(resource->location.file);
-    std::string label;
+void emit_sync_node(const SyncPrimitive *resource, loia::StrBuf &out) {
+    auto file = basename(resource->file);
+    loia::String label;
     if (!file.empty()) {
-        label = std::format(R"({}
-{}:{})",
-                            label_of(resource->kind), file, resource->location.line);
+        label = loia::format("{}\n{}:{}", label_of(resource->kind), file, resource->line);
     } else {
-        label = std::format("{}", label_of(resource->kind));
+        label = loia::String(label_of(resource->kind));
     }
 
-    std::format_to(std::back_inserter(out),
-                   R"(  {} [label="{}", shape=ellipse, style=filled, fillcolor="{}"];
-)",
-                   node_id(resource), label, "#ADD8E6");
+    loia::format_to(out, "  {} [label=\"{}\", shape=ellipse, style=filled, fillcolor=\"{}\"];\n", node_id(resource), label, "#ADD8E6");
 }
 
 struct DotEmitter : AsyncVisitor<DotEmitter> {
-    std::string out;
+    loia::StrBuf out;
 
     bool visit_task(const TaskFrame &node) {
         emit_async_node(&node, out);
@@ -143,33 +127,26 @@ struct DotEmitter : AsyncVisitor<DotEmitter> {
         return true;
     }
 
-    void visit_edge(const void *from, const void *to) {
-        std::format_to(std::back_inserter(out),
-                       R"(  {} -> {};
-)",
-                       node_id(from), node_id(to));
-    }
+    void visit_edge(const void *from, const void *to) { loia::format_to(out, "  {} -> {};\n", node_id(from), node_id(to)); }
 };
 
-std::string dump_dot(const AsyncNode &root) {
+} // namespace
+
+loia::String dump_dot(const AsyncNode &root) {
     const auto *node = &root;
     while (auto *p = get_parent(*node)) {
         node = p;
     }
 
     DotEmitter emitter;
-    emitter.out += R"(digraph async_graph {
-)";
-    emitter.out += R"(  rankdir=TB;
-)";
-    emitter.out += R"(  node [fontname="Helvetica", fontsize=10];
-)";
+    emitter.out.append("digraph async_graph {\n");
+    emitter.out.append("  rankdir=TB;\n");
+    emitter.out.append("  node [fontname=\"Helvetica\", fontsize=10];\n");
 
     emitter.walk_node(*node);
 
-    emitter.out += R"(}
-)";
-    return std::move(emitter.out);
+    emitter.out.append("}\n");
+    return emitter.out.take();
 }
 
 } // namespace lighter

@@ -6,34 +6,68 @@ _COPTS = [
     "-Wno-missing-field-initializers",
 ]
 
+_STRICT = [
+    "-nostdinc",
+    "-nostdinc++",
+]
+
 cc_module_library(
-    name = "coroutine",
+    name = "core",
+    srcs = [
+        "lighter/async/vocab/error.cpp",
+        "lighter/async/vocab/ringbuffer.cpp",
+        "lighter/encoding/utf8.cpp",
+        "lighter/utils/panic.cpp",
+    ],
     copts = _COPTS,
-    interface = "lighter/async/coroutine.cppm",
-    module_name = "lighter.coroutine",
+    impl_copts = ["-nostdinc++"],
+    implementation_deps = ["@lighter_native//:uv"],
+    interface = "lighter/core.cppm",
+    interface_copts = _STRICT,
+    module_name = "lighter.core",
+    two_phase = True,
     visibility = ["//visibility:public"],
+    deps = [
+        "@loia//:containers_seq",
+        "@loia//:core",
+        "@loia//:mem",
+        "@loia//:text",
+    ],
+)
+
+cc_module_library(
+    name = "uv_internal",
+    srcs = ["lighter/async/detail/uv_internal.cpp"],
+    copts = _COPTS + ["-nostdinc++"],
+    interface = "lighter/async/detail/uv_internal.cppm",
+    module_name = "lighter.internal.uv",
+    visibility = ["//visibility:private"],
+    deps = [
+        ":core",
+        "@lighter_native//:uv",
+        "@loia//:containers_hash",
+        "@loia//:core",
+        "@loia//:mem",
+        "@loia//:text",
+    ],
 )
 
 cc_module_library(
     name = "async",
-    srcs = glob(["lighter/async/**/*.cpp"]) + [
-        "lighter/encoding/utf8.cpp",
-        "lighter/utils/fs.cpp",
-        "lighter/utils/panic.cpp",
-    ],
-    hdrs = glob(["lighter/async/**/*.h"]) + [
-        "lighter/encoding/utf8.h",
-        "lighter/types.hpp",
-        "lighter/utils/config.h",
-        "lighter/utils/fs.h",
-        "lighter/utils/function.h",
-        "lighter/utils/panic.h",
-        "lighter/utils/source_location.h",
-        "lighter/utils/type_match.h",
-        "lighter/utils/vector.h",
-    ],
+    srcs = glob([
+        "lighter/async/io/*.cpp",
+        "lighter/async/runtime/*.cpp",
+    ]) + ["lighter/async/detail/terminal_input_decoder.cpp"],
     copts = _COPTS,
-    includes = ["."],
+    impl_copts = ["-nostdinc++"],
+    implementation_deps = [
+        ":uv_internal",
+        "@lighter_native//:uv",
+        "@loia//:containers_hash",
+    ],
+    interface = "lighter/async/async.cppm",
+    interface_copts = _STRICT,
+    internal_partitions = {"lighter/async/native.cppm": "lighter.async:native"},
     linkopts = select({
         "@platforms//os:windows": [
             "-lws2_32",
@@ -41,11 +75,36 @@ cc_module_library(
         ],
         "//conditions:default": [],
     }),
+    module_name = "lighter.async",
+    partitions = {
+        "lighter/async/task.cppm": "lighter.async:task",
+        "lighter/async/sync.cppm": "lighter.async:sync",
+        "lighter/async/time.cppm": "lighter.async:time",
+        "lighter/async/io.cppm": "lighter.async:io",
+    },
+    two_phase = True,
     visibility = ["//visibility:public"],
     deps = [
-        ":coroutine",
-        "@lighter_native//:uv",
+        ":core",
         "@loia//:containers_seq",
+        "@loia//:containers_tree",
+        "@loia//:core",
+        "@loia//:coroutine",
+        "@loia//:mem",
+        "@loia//:sys",
+        "@loia//:text",
+    ],
+)
+
+cc_module_library(
+    name = "curl_internal",
+    copts = _COPTS + ["-nostdinc++"],
+    interface = "lighter/http/curl_internal.cppm",
+    module_name = "lighter.internal.curl",
+    visibility = ["//visibility:private"],
+    deps = [
+        ":core",
+        "@lighter_native//:curl",
         "@loia//:core",
         "@loia//:mem",
         "@loia//:text",
@@ -55,13 +114,31 @@ cc_module_library(
 cc_module_library(
     name = "http",
     srcs = glob(["lighter/http/*.cpp"]),
-    hdrs = glob(["lighter/http/*.h"]),
     copts = _COPTS,
+    impl_copts = ["-nostdinc++"],
+    implementation_deps = [
+        ":curl_internal",
+        ":uv_internal",
+        "@lighter_native//:curl",
+        "@lighter_native//:uv",
+        "@loia//:containers_hash",
+        "@loia//:sys",
+    ],
+    interface = "lighter/http/http.cppm",
+    interface_copts = _STRICT,
+    internal_partitions = {"lighter/http/detail.cppm": "lighter.http:detail"},
+    module_name = "lighter.http",
+    partitions = {
+        "lighter/http/api.cppm": "lighter.http:api",
+    },
+    two_phase = True,
     visibility = ["//visibility:public"],
     deps = [
         ":async",
-        "@lighter_native//:curl",
+        ":core",
+        "@loia//:containers_seq",
         "@loia//:core",
+        "@loia//:mem",
         "@loia//:text",
     ],
 )
@@ -71,8 +148,15 @@ cc_module_library(
         name = "test-" + name,
         size = "small",
         srcs = ["lighter/tests/test-" + name + "/main.cpp"],
-        copts = _COPTS,
-        deps = [":http" if name.startswith("http") or name == "sse" else ":async"],
+        copts = _COPTS + ["-nostdinc++"],
+        deps = [
+            ":http" if name.startswith("http") or name == "sse" else (":core" if name == "encoding" else ":async"),
+            "@loia//:containers_seq",
+            "@loia//:core",
+            "@loia//:mem",
+            "@loia//:sys",
+            "@loia//:text",
+        ],
     )
     for name in [
         "control",

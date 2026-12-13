@@ -1,29 +1,34 @@
-#include "interrupt.h"
+module lighter.async;
 
-#include <algorithm>
-#include <deque>
-#include <utility>
-#include <vector>
-
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
-#include <lighter/async/io/loop.h>
-#include <lighter/async/io/control.h>
-#include <lighter/async/runtime/sync.h>
-#include <lighter/async/vocab/cancellation.h>
+import loia.core;
+import loia.containers.seq;
 
 namespace lighter {
+
+namespace {
+
+template <typename Container>
+bool contains_kind(const Container &c, ControlEventKind kind) noexcept {
+    for (const auto &item : c) {
+        if (item == kind) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
 
 struct InterruptSource::Self {
     ControlEventSource controls;
     CancellationSource source;
-    std::vector<ControlEventKind> fatal;
+    loia::Vec<ControlEventKind> fatal;
     i32 interrupts = 0;
 
     /// The pump is the only consumer of `controls`; it re-queues everything it
     /// sees here so next() has something to read without competing with it for
     /// the set's single waiter slot.
-    std::deque<ControlEventKind> observed;
+    loia::Ring<ControlEventKind> observed;
     Event ready;
 
     /// Guards `observed` against a second concurrent next(). Event wakes every
@@ -36,7 +41,7 @@ struct InterruptSource::Self {
     /// about to disappear.
     Task<void, Error, Cancellation> pump;
 
-    bool is_fatal(ControlEventKind kind) const noexcept { return std::ranges::find(fatal, kind) != fatal.end(); }
+    bool is_fatal(ControlEventKind kind) const noexcept { return contains_kind(fatal, kind); }
 
     static void destroy(Self *self) noexcept {
         if (!self) {
@@ -66,11 +71,11 @@ constexpr ControlEventKind k_default_fatal[] = {
 
 /// Drops controls this platform cannot deliver, so callers can name the ideal
 /// set once instead of writing #ifdefs at every call site. Also deduplicates.
-std::vector<ControlEventKind> supported_only(std::span<const ControlEventKind> kinds) {
-    std::vector<ControlEventKind> out;
+loia::Vec<ControlEventKind> supported_only(loia::Span<const ControlEventKind> kinds) {
+    loia::Vec<ControlEventKind> out;
     out.reserve(kinds.size());
     for (auto kind : kinds) {
-        if (control_event_supported(kind) && std::ranges::find(out, kind) == out.end()) {
+        if (control_event_supported(kind) && !contains_kind(out, kind)) {
             out.push_back(kind);
         }
     }
@@ -100,7 +105,7 @@ Task<void, Error, Cancellation> run_pump(InterruptSource::Self *self) {
             self->source.cancel();
         }
 
-        if (std::ranges::find(self->observed, kind) == self->observed.end()) {
+        if (!contains_kind(self->observed, kind)) {
             self->observed.push_back(kind);
             self->ready.set();
         }
@@ -111,7 +116,7 @@ Task<void, Error, Cancellation> run_pump(InterruptSource::Self *self) {
 
 InterruptSource::InterruptSource() noexcept = default;
 
-InterruptSource::InterruptSource(UniqueHandle<Self> self) noexcept : self(std::move(self)) {}
+InterruptSource::InterruptSource(UniqueHandle<Self> self) noexcept : self(loia::move(self)) {}
 
 InterruptSource::~InterruptSource() = default;
 
@@ -121,15 +126,18 @@ InterruptSource &InterruptSource::operator=(InterruptSource &&other) noexcept = 
 
 InterruptSource::Self *InterruptSource::operator->() noexcept { return self.get(); }
 
-Result<InterruptSource> InterruptSource::create(EventLoop &loop) { return create(k_default_fatal, {}, loop); }
+Result<InterruptSource> InterruptSource::create(EventLoop &loop) {
+    return create(loia::Span<const ControlEventKind>(k_default_fatal, sizeof(k_default_fatal) / sizeof(k_default_fatal[0])),
+                  loia::Span<const ControlEventKind>{}, loop);
+}
 
-Result<InterruptSource> InterruptSource::create(std::span<const ControlEventKind> fatal, std::span<const ControlEventKind> observed,
+Result<InterruptSource> InterruptSource::create(loia::Span<const ControlEventKind> fatal, loia::Span<const ControlEventKind> observed,
                                                 EventLoop &loop) {
     auto fatal_kinds = supported_only(fatal);
 
     auto watched = fatal_kinds;
     for (auto kind : supported_only(observed)) {
-        if (std::ranges::find(watched, kind) == watched.end()) {
+        if (!contains_kind(watched, kind)) {
             watched.push_back(kind);
         }
     }
@@ -138,14 +146,14 @@ Result<InterruptSource> InterruptSource::create(std::span<const ControlEventKind
         return outcome_error(Error::k_invalid_argument);
     }
 
-    auto controls = ControlEventSource::create(watched, loop);
+    auto controls = ControlEventSource::create(loia::Span<const ControlEventKind>(watched.data(), watched.size()), loop);
     if (!controls) {
         return outcome_error(controls.error());
     }
 
     auto self = UniqueHandle<Self>(new Self());
-    self->controls = std::move(*controls);
-    self->fatal = std::move(fatal_kinds);
+    self->controls = loia::move(*controls);
+    self->fatal = loia::move(fatal_kinds);
 
     // Start the pump only once Self sits at its final address. Starting it
     // eagerly also ensures destruction can cancel a suspended Task instead of
@@ -153,17 +161,11 @@ Result<InterruptSource> InterruptSource::create(std::span<const ControlEventKind
     self->pump = run_pump(self.get());
     loop.start(*self->pump.operator->());
 
-    return InterruptSource(std::move(self));
-}
-
-Result<InterruptSource> InterruptSource::create(std::initializer_list<ControlEventKind> fatal,
-                                                std::initializer_list<ControlEventKind> observed, EventLoop &loop) {
-    return create(std::span<const ControlEventKind>(fatal.begin(), fatal.size()),
-                  std::span<const ControlEventKind>(observed.begin(), observed.size()), loop);
+    return InterruptSource(loia::move(self));
 }
 
 CancellationToken InterruptSource::token() const noexcept {
-    LIGHTER_ASSERT(self != nullptr);
+    detail::check_assert(self != nullptr, "InterruptSource::token called on empty source");
     return self->source.token();
 }
 

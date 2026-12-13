@@ -1,11 +1,6 @@
-#include <string>
-#include <utility>
-
-#include <lighter/async/io/fs.h>
-#include <lighter/async/io/loop.h>
-#include <lighter/async/runtime/task.h>
-#include <lighter/utils/fs.h>
-#include <lighter/utils/panic.h>
+import lighter.async;
+import loia.core;
+import loia.sys;
 
 namespace {
 
@@ -13,13 +8,13 @@ using namespace lighter;
 
 Task<void, Error> exercise_directory_handle(bool &moved_from_empty, bool &assigned_from_empty, bool &closed) {
     auto source = co_await fs::opendir(".").or_fail();
-    fs::DirHandle destination(std::move(source));
+    fs::DirHandle destination(loia::move(source));
     moved_from_empty = !source.valid() && destination.valid();
 
     auto entries = co_await fs::readdir(destination).or_fail();
     (void) entries;
     fs::DirHandle assigned;
-    assigned = std::move(destination);
+    assigned = loia::move(destination);
     assigned_from_empty = !destination.valid() && assigned.valid();
     co_await fs::closedir(assigned).or_fail();
     closed = !assigned.valid();
@@ -27,9 +22,8 @@ Task<void, Error> exercise_directory_handle(bool &moved_from_empty, bool &assign
 
 int run_all() {
     const auto executable = executable_path();
-    lighter::check(!executable.empty() && std::filesystem::is_regular_file(executable),
-                   "executable_path must resolve the running test binary");
-    lighter::check(executable_directory() == executable.parent_path(), "executable_directory must contain the running test binary");
+    lighter::check(!executable.empty() && loia::fs::is_regular_file(executable), "executable_path must resolve the running test binary");
+    lighter::check(executable_directory() == loia::path::parent(executable), "executable_directory must contain the running test binary");
 
     EventLoop loop;
     bool moved_from_empty = false;

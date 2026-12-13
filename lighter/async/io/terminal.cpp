@@ -1,19 +1,6 @@
-#include "terminal.h"
+module;
 
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <chrono>
-#include <cstdlib>
-#include <memory>
-#include <mutex>
-#include <thread>
-#include <utility>
-
-#include <lighter/async/detail/libuv_helper.h>
-#include <lighter/async/detail/native_event_queue.h>
-#include <lighter/async/detail/terminal_input_decoder.h>
-#include <lighter/utils/panic.h>
+#include <stdlib.h>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -26,14 +13,24 @@
 #include <io.h>
 #include <windows.h>
 #else
-#include <cerrno>
-#include <csignal>
+#include <errno.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 #endif
+
+module lighter.async;
+
+import :native;
+import lighter.internal.uv;
+import loia.core;
+import loia.mem;
+import loia.text;
+import loia.containers.seq;
+import loia.sys;
 
 namespace lighter {
 
@@ -45,7 +42,7 @@ struct TerminalSession::Self {
         RUNNING,
     };
 
-    std::shared_ptr<detail::NativeEventQueue<TerminalEvent>> delivery = std::make_shared<detail::NativeEventQueue<TerminalEvent>>();
+    loia::Arc<detail::NativeEventQueue<TerminalEvent>> delivery = loia::make_arc<detail::NativeEventQueue<TerminalEvent>>();
     Relay relay;
     Options options;
     i32 input_fd = -1;
@@ -78,10 +75,10 @@ struct TerminalSession::Self {
 
     void post(TerminalEvent event) {
         auto queue = delivery;
-        relay.send([queue = std::move(queue), event = std::move(event)]() mutable { queue->push(std::move(event)); });
+        relay.send([queue = loia::move(queue), event = loia::move(event)]() mutable { queue->push(loia::move(event)); });
     }
 
-    Error write_native(std::string_view bytes);
+    Error write_native(loia::StrView bytes);
     Error apply_terminal_state(bool enter_alternate_screen = true);
     Error restore_terminal_state(bool leave_alternate_screen = true);
     void arm_emergency_restore(bool restore_modes);
@@ -99,14 +96,14 @@ struct TerminalSession::Self {
 
 namespace {
 
-std::atomic<TerminalSession::Self *> g_terminal_owner{nullptr};
+loia::Atomic<TerminalSession::Self *> g_terminal_owner{nullptr};
 
 /// Snapshot of what it takes to hand the terminal back to the shell from a
-/// panic, contract violation, or std::terminate, where the session object is
+/// panic, contract violation, or termination, where the session object is
 /// unreachable. Everything is pre-computed so the hook only performs raw
 /// writes and mode resets.
 struct EmergencyRestore {
-    std::atomic<bool> armed{false};
+    loia::Atomic<bool> armed{false};
     bool restore_modes = false;
     /// Hook that was installed before the terminal took over. It runs after
     /// the terminal is restored and is reinstalled when the terminal lets go.
@@ -123,7 +120,7 @@ struct EmergencyRestore {
     i32 output_fd = -1;
     termios mode{};
 #endif
-    std::array<char, 96> sequence{};
+    loia::Array<char, 96> sequence{};
     usize sequence_size = 0;
 };
 
@@ -132,7 +129,7 @@ EmergencyRestore g_emergency_restore;
 void emergency_restore_terminal() noexcept {
     auto &record = g_emergency_restore;
     const auto previous = record.previous;
-    if (!record.armed.exchange(false, std::memory_order_acq_rel)) {
+    if (!record.armed.exchange(false, loia::MemoryOrder::AcqRel)) {
         if (previous) {
             previous();
         }
@@ -148,7 +145,7 @@ void emergency_restore_terminal() noexcept {
         SetConsoleOutputCP(record.output_codepage);
     }
 #else
-    std::string_view bytes(record.sequence.data(), record.sequence_size);
+    loia::StrView bytes(record.sequence.data(), record.sequence_size);
     while (!bytes.empty()) {
         const auto written = ::write(record.output_fd, bytes.data(), bytes.size());
         if (written <= 0) {
@@ -170,7 +167,7 @@ void emergency_restore_terminal() noexcept {
 
 void disarm_emergency_restore() noexcept {
     auto &record = g_emergency_restore;
-    record.armed.store(false, std::memory_order_release);
+    record.armed.store(false, loia::MemoryOrder::Release);
     // Hand the slot back to whoever held it before the terminal. If someone
     // else replaced the terminal's hook in the meantime, theirs stays.
     if (auto current = lighter::set_panic_hook(record.previous); current != &emergency_restore_terminal) {
@@ -181,8 +178,8 @@ void disarm_emergency_restore() noexcept {
 
 TerminalEvent resize_event(TerminalSize size) { return TerminalEvent{.kind = TerminalEventKind::RESIZE, .size = size}; }
 
-std::string terminal_features(const TerminalSession::Options &options, bool enable, bool virtual_input, bool alternate_screen) {
-    std::string result;
+loia::String terminal_features(const TerminalSession::Options &options, bool enable, bool virtual_input, bool alternate_screen) {
+    loia::String result;
     if (!enable) {
         result += "\x1b[0m\x1b[?25h";
         if (alternate_screen) result += "\x1b[?1049l";
@@ -216,23 +213,23 @@ std::string terminal_features(const TerminalSession::Options &options, bool enab
 
 #ifdef _WIN32
 
-TerminalEvent key_event(TerminalKey key, TerminalModifiers modifiers = TerminalModifiers::NONE, std::string text = {}, i32 repeat = 1,
+TerminalEvent key_event(TerminalKey key, TerminalModifiers modifiers = TerminalModifiers::NONE, loia::String text = {}, i32 repeat = 1,
                         bool pressed = true) {
     return TerminalEvent{
         .kind = TerminalEventKind::KEY,
         .key = key,
         .modifiers = modifiers,
-        .text = std::move(text),
+        .text = loia::move(text),
         .repeat = repeat,
         .pressed = pressed,
     };
 }
 
-TerminalEvent text_event(std::string text) { return TerminalEvent{.kind = TerminalEventKind::TEXT, .text = std::move(text)}; }
+TerminalEvent text_event(loia::String text) { return TerminalEvent{.kind = TerminalEventKind::TEXT, .text = loia::move(text)}; }
 
 bool conpty_requested() noexcept {
-    const auto *value = std::getenv("LIGHTER_CONPTY");
-    return value && std::string_view(value) == "1";
+    const auto *value = ::getenv("LIGHTER_CONPTY");
+    return value && loia::StrView(value) == "1";
 }
 
 HANDLE windows_handle(i32 fd, bool &owned, bool force_console = false) noexcept {
@@ -318,7 +315,7 @@ TerminalKey windows_key(WORD value) noexcept {
     }
 }
 
-std::string utf16_to_utf8(const WCHAR *text, i32 size) {
+loia::String utf16_to_utf8(const WCHAR *text, i32 size) {
     if (size <= 0) {
         return {};
     }
@@ -326,7 +323,7 @@ std::string utf16_to_utf8(const WCHAR *text, i32 size) {
     if (required <= 0) {
         return {};
     }
-    std::string result(static_cast<usize>(required), '\0');
+    auto result = loia::String::repeated('\0', static_cast<usize>(required));
     WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, size, result.data(), required, nullptr, nullptr);
     return result;
 }
@@ -345,10 +342,10 @@ TerminalSize windows_size(HANDLE output) {
 void run_terminal_worker(TerminalSession::Self *self) {
     const HANDLE handles[] = {self->stop, self->input};
     if (self->virtual_input) {
-        std::array<char, 4096> buffer{};
+        loia::Array<char, 4096> buffer{};
         detail::TerminalInputDecoder decoder;
         auto last_size = windows_size(self->output);
-        auto emit = [self](TerminalEvent event) { self->post(std::move(event)); };
+        auto emit = [self](TerminalEvent event) { self->post(loia::move(event)); };
         while (true) {
             const DWORD timeout = decoder.escape_pending() ? 25 : INFINITE;
             const DWORD wait = WaitForMultipleObjects(2, handles, FALSE, timeout);
@@ -405,22 +402,20 @@ void run_terminal_worker(TerminalSession::Self *self) {
                 self->post(TerminalEvent{.kind = TerminalEventKind::CLOSED});
                 return;
             }
-            std::string_view bytes(buffer.data(), count);
-            auto interrupt = bytes.find('\x03');
-            while (interrupt != std::string_view::npos) {
-                decoder.feed(bytes.substr(0, interrupt), emit);
+            loia::StrView bytes(buffer.data(), count);
+            while (auto interrupt = bytes.find('\x03')) {
+                decoder.feed(bytes.substr(0, *interrupt), emit);
                 if (!GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0)) {
                     self->post(TerminalEvent{.kind = TerminalEventKind::CLOSED});
                     return;
                 }
-                bytes.remove_prefix(interrupt + 1);
-                interrupt = bytes.find('\x03');
+                bytes.remove_prefix(*interrupt + 1);
             }
             decoder.feed(bytes, emit);
         }
     }
 
-    std::array<INPUT_RECORD, 64> records{};
+    loia::Array<INPUT_RECORD, 64> records{};
     WCHAR high_surrogate = 0;
 
     while (true) {
@@ -470,7 +465,7 @@ void run_terminal_worker(TerminalSession::Self *self) {
             }
 
             const auto &key = record.Event.KeyEvent;
-            std::string text;
+            loia::String text;
             const WCHAR character = key.uChar.UnicodeChar;
             if (character >= 0xd800 && character <= 0xdbff) {
                 high_surrogate = character;
@@ -489,7 +484,7 @@ void run_terminal_worker(TerminalSession::Self *self) {
             const auto modifiers = windows_modifiers(key.dwControlKeyState);
             if (mapped == TerminalKey::CHARACTER && text.empty() && has_modifier(modifiers, TerminalModifiers::CONTROL) &&
                 key.wVirtualKeyCode >= 'A' && key.wVirtualKeyCode <= 'Z') {
-                text = std::string(1, static_cast<char>('a' + key.wVirtualKeyCode - 'A'));
+                text = loia::String::repeated(static_cast<char>('a' + key.wVirtualKeyCode - 'A'), 1);
             }
             if (mapped == TerminalKey::CHARACTER && !text.empty() && modifiers == TerminalModifiers::NONE && key.bKeyDown) {
                 if (key.wRepeatCount > 1) {
@@ -498,9 +493,9 @@ void run_terminal_worker(TerminalSession::Self *self) {
                         text += unit;
                     }
                 }
-                self->post(text_event(std::move(text)));
+                self->post(text_event(loia::move(text)));
             } else {
-                self->post(key_event(mapped, modifiers, std::move(text), key.wRepeatCount, key.bKeyDown != FALSE));
+                self->post(key_event(mapped, modifiers, loia::move(text), key.wRepeatCount, key.bKeyDown != FALSE));
             }
         }
     }
@@ -508,9 +503,9 @@ void run_terminal_worker(TerminalSession::Self *self) {
 
 #else
 
-std::atomic<u32> g_winch_handlers{0};
-static_assert(std::atomic<TerminalSession::Self *>::is_always_lock_free);
-static_assert(std::atomic<u32>::is_always_lock_free);
+loia::Atomic<u32> g_winch_handlers{0};
+static_assert(loia::Atomic<TerminalSession::Self *>::is_always_lock_free);
+static_assert(loia::Atomic<u32>::is_always_lock_free);
 
 extern "C" void terminal_winch_handler(i32) {
     const i32 saved_errno = errno;
@@ -518,12 +513,12 @@ extern "C" void terminal_winch_handler(i32) {
     // races shutdown's store-then-load, and only seq_cst orders a store before
     // a later load. Otherwise both could miss each other and the handler would
     // write to a closed fd of a deleted session.
-    g_winch_handlers.fetch_add(1, std::memory_order_seq_cst);
-    if (auto *owner = g_terminal_owner.load(std::memory_order_seq_cst)) {
+    g_winch_handlers.fetch_add(1, loia::MemoryOrder::SeqCst);
+    if (auto *owner = g_terminal_owner.load(loia::MemoryOrder::SeqCst)) {
         const u8 byte = 1;
         [[maybe_unused]] const auto written = ::write(owner->resize_write, &byte, sizeof(byte));
     }
-    g_winch_handlers.fetch_sub(1, std::memory_order_release);
+    g_winch_handlers.fetch_sub(1, loia::MemoryOrder::Release);
     errno = saved_errno;
 }
 
@@ -561,9 +556,9 @@ void run_terminal_worker(TerminalSession::Self *self) {
         {self->resize_read, POLLIN, 0},
         {self->input_fd, POLLIN, 0},
     };
-    std::array<char, 4096> buffer{};
+    loia::Array<char, 4096> buffer{};
     detail::TerminalInputDecoder decoder;
-    auto emit = [self](TerminalEvent event) { self->post(std::move(event)); };
+    auto emit = [self](TerminalEvent event) { self->post(loia::move(event)); };
 
     while (true) {
         const i32 timeout = decoder.escape_pending() ? 25 : -1;
@@ -598,7 +593,7 @@ void run_terminal_worker(TerminalSession::Self *self) {
                     return;
                 }
             } else {
-                decoder.feed(std::string_view(buffer.data(), static_cast<usize>(count)), emit);
+                decoder.feed(loia::StrView(buffer.data(), static_cast<usize>(count)), emit);
             }
         }
     }
@@ -610,7 +605,7 @@ void run_terminal_worker(TerminalSession::Self *self) {
 
 TerminalSession::TerminalSession() noexcept = default;
 
-TerminalSession::TerminalSession(UniqueHandle<Self> self) noexcept : self(std::move(self)) {}
+TerminalSession::TerminalSession(UniqueHandle<Self> self) noexcept : self(loia::move(self)) {}
 
 TerminalSession::~TerminalSession() = default;
 
@@ -648,7 +643,7 @@ Result<TerminalSession> TerminalSession::open(i32 input_fd, i32 output_fd, Optio
     self->output_fd = output_fd;
 
     Self *expected = nullptr;
-    if (!g_terminal_owner.compare_exchange_strong(expected, self.get(), std::memory_order_acq_rel)) {
+    if (!g_terminal_owner.compare_exchange_strong(expected, self.get(), loia::MemoryOrder::AcqRel)) {
         return outcome_error(Error::k_resource_busy_or_locked);
     }
     self->owns_process_terminal = true;
@@ -696,7 +691,7 @@ Result<TerminalSession> TerminalSession::open(i32 input_fd, i32 output_fd, Optio
         self->restore_terminal_state();
         return outcome_error(err);
     }
-    return TerminalSession(std::move(self));
+    return TerminalSession(loia::move(self));
 }
 
 Task<TerminalEvent, Error> TerminalSession::next_event() {
@@ -721,7 +716,7 @@ Result<TerminalSize> TerminalSession::size() const {
     return value;
 }
 
-Error TerminalSession::write(std::string_view bytes) {
+Error TerminalSession::write(loia::StrView bytes) {
     if (!self || self->lifecycle != Self::Lifecycle::RUNNING) {
         return Error::k_invalid_argument;
     }
@@ -774,11 +769,11 @@ Error TerminalSession::reclaim() {
 
 bool TerminalSession::active() const noexcept { return self && self->lifecycle == Self::Lifecycle::RUNNING; }
 
-Error TerminalSession::Self::write_native(std::string_view bytes) {
+Error TerminalSession::Self::write_native(loia::StrView bytes) {
 #ifdef _WIN32
     while (!bytes.empty()) {
         DWORD written = 0;
-        const DWORD requested = static_cast<DWORD>(std::min<usize>(bytes.size(), 0x7fffffff));
+        const DWORD requested = static_cast<DWORD>(loia::min<usize>(bytes.size(), 0x7fffffff));
         if (!WriteFile(output, bytes.data(), requested, &written, nullptr)) {
             return Error::k_io_error;
         }
@@ -868,7 +863,7 @@ Error TerminalSession::Self::apply_terminal_state(bool enter_alternate_screen) {
 /// already the shell's but the screen stays resident.
 void TerminalSession::Self::arm_emergency_restore(bool restore_modes) {
     auto &record = g_emergency_restore;
-    record.armed.store(false, std::memory_order_release);
+    record.armed.store(false, loia::MemoryOrder::Release);
     record.restore_modes = restore_modes;
 #ifdef _WIN32
     record.input = input;
@@ -883,14 +878,14 @@ void TerminalSession::Self::arm_emergency_restore(bool restore_modes) {
     record.mode = original_mode;
 #endif
     const auto sequence = terminal_features(options, false, restore_modes && virtual_input, alternate_screen_active);
-    record.sequence_size = std::min(sequence.size(), record.sequence.size());
-    std::copy_n(sequence.data(), record.sequence_size, record.sequence.data());
+    record.sequence_size = loia::min(sequence.size(), record.sequence.size());
+    loia::mem_copy(record.sequence.data(), sequence.data(), record.sequence_size);
     // Re-arming (resume, reclaim) finds our own hook installed; keep chaining
     // to the hook that preceded the terminal rather than to ourselves.
     if (auto prior = lighter::set_panic_hook(&emergency_restore_terminal); prior != &emergency_restore_terminal) {
         record.previous = prior;
     }
-    record.armed.store(true, std::memory_order_release);
+    record.armed.store(true, loia::MemoryOrder::Release);
 }
 
 Error TerminalSession::Self::restore_terminal_state(bool leave_alternate_screen) {
@@ -931,7 +926,7 @@ Error TerminalSession::Self::start_worker() {
 #ifdef _WIN32
     ResetEvent(stop);
 #else
-    std::array<char, 64> buffer{};
+    loia::Array<char, 64> buffer{};
     while (::read(stop_read, buffer.data(), buffer.size()) > 0) {}
 #endif
     if (worker.start<run_terminal_worker>(this)) {
@@ -961,7 +956,7 @@ void TerminalSession::Self::shutdown() noexcept {
 
     if (owns_process_terminal) {
         // seq_cst: pairs with terminal_winch_handler (StoreLoad).
-        g_terminal_owner.store(nullptr, std::memory_order_seq_cst);
+        g_terminal_owner.store(nullptr, loia::MemoryOrder::SeqCst);
         owns_process_terminal = false;
     }
 
@@ -981,14 +976,14 @@ void TerminalSession::Self::shutdown() noexcept {
         owns_output = false;
     }
 #else
-    while (g_winch_handlers.load(std::memory_order_seq_cst) != 0) {
-        std::this_thread::yield();
+    while (g_winch_handlers.load(loia::MemoryOrder::SeqCst) != 0) {
+        loia::this_thread::yield();
     }
     if (winch_installed) {
         ::sigaction(SIGWINCH, &original_winch, nullptr);
         winch_installed = false;
     }
-    for (auto *fd : {&stop_read, &stop_write, &resize_read, &resize_write}) {
+    for (auto *fd : loia::Array<i32 *, 4>{&stop_read, &stop_write, &resize_read, &resize_write}) {
         if (*fd >= 0) {
             ::close(*fd);
             *fd = -1;

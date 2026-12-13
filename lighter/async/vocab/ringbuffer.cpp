@@ -1,34 +1,31 @@
-#include "ringbuffer.h"
+module lighter.core;
 
-#include <algorithm>
-#include <cstring>
-
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
+import loia.core;
+import loia.containers.seq;
 
 namespace lighter {
 
-usize RingBuffer::read(char *dest, usize len) {
-    LIGHTER_ASSERT(dest != nullptr || len == 0);
+usize RingBuffer::read(char *dest, usize len) noexcept {
+    detail::check_assert(dest != nullptr || len == 0, "RingBuffer::read destination is null");
 
-    const usize to_read = std::min(len, size);
+    const usize to_read = loia::min(len, size);
     if (to_read == 0) {
         return 0;
     }
 
-    const usize first_chunk = std::min(to_read, capacity - head);
-    std::memcpy(dest, storage.get() + head, first_chunk);
+    const usize first_chunk = loia::min(to_read, capacity - head);
+    loia::mem_copy(dest, storage.data() + head, first_chunk);
 
     const usize remaining = to_read - first_chunk;
     if (remaining > 0) {
-        std::memcpy(dest + first_chunk, storage.get(), remaining);
+        loia::mem_copy(dest + first_chunk, storage.data(), remaining);
     }
 
     advance_read(to_read);
     return to_read;
 }
 
-std::pair<const char *, usize> RingBuffer::get_read_ptr() const {
+loia::Pair<const char *, usize> RingBuffer::get_read_ptr() const noexcept {
     if (size == 0) {
         return {nullptr, 0};
     }
@@ -44,11 +41,11 @@ std::pair<const char *, usize> RingBuffer::get_read_ptr() const {
         contiguous = capacity - head;
     }
 
-    LIGHTER_ASSERT(contiguous > 0);
-    return {storage.get() + head, contiguous};
+    detail::check_assert(contiguous > 0, "RingBuffer readable contiguous span must be positive");
+    return {storage.data() + head, contiguous};
 }
 
-void RingBuffer::advance_read(usize len) {
+void RingBuffer::advance_read(usize len) noexcept {
     if (len > size) {
         len = size;
     }
@@ -64,21 +61,21 @@ void RingBuffer::advance_read(usize len) {
     }
 }
 
-std::pair<char *, usize> RingBuffer::get_write_ptr() {
+loia::Pair<char *, usize> RingBuffer::get_write_ptr() noexcept {
     const usize writable = writable_bytes();
     usize contiguous = 0;
     if (writable == 0) {
         contiguous = 0;
     } else if (tail >= head) {
-        contiguous = std::min(writable, capacity - tail);
+        contiguous = loia::min(writable, capacity - tail);
     } else {
         contiguous = head - tail;
     }
 
-    return {storage.get() + tail, contiguous};
+    return {storage.data() + tail, contiguous};
 }
 
-void RingBuffer::advance_write(usize len) {
+void RingBuffer::advance_write(usize len) noexcept {
     const usize writable = writable_bytes();
     if (len > writable) {
         len = writable;

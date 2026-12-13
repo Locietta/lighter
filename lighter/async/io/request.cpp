@@ -1,17 +1,14 @@
-#include "request.h"
+module lighter.async;
 
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
-#include <lighter/async/io/awaiter.h>
-#include <lighter/async/io/loop.h>
-#include <lighter/async/runtime/task.h>
-#include <lighter/async/vocab/error.h>
+import :native;
+import lighter.internal.uv;
+import loia.core;
 
 namespace lighter {
 
 namespace {
 
-struct WorkOp : uv::AwaitOp<WorkOp> {
+struct WorkOp : detail::AwaitOp<WorkOp> {
     using promise_t = Task<void, Error>::promise_type;
 
     // libuv request object; req.data points back to this Awaiter.
@@ -25,7 +22,7 @@ struct WorkOp : uv::AwaitOp<WorkOp> {
     // Completion status consumed by await_resume().
     Error result;
 
-    WorkOp(UniqueFn<void()> fn, UniqueFn<void()> cancel_hook) : fn(std::move(fn)), cancel_hook(std::move(cancel_hook)) {}
+    WorkOp(UniqueFn<void()> fn, UniqueFn<void()> cancel_hook) : fn(loia::move(fn)), cancel_hook(loia::move(cancel_hook)) {}
 
     static void on_cancel(IoOp *op) {
         auto *self = static_cast<WorkOp *>(op);
@@ -38,30 +35,29 @@ struct WorkOp : uv::AwaitOp<WorkOp> {
         }
     }
 
-    bool await_ready() const noexcept { return false; }
+    inline bool await_ready() const noexcept { return false; }
 
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          SourceLocation loc = SourceLocation::current()) noexcept {
+    CoroutineHandle<> await_suspend(CoroutineHandle<promise_t> waiting, SourceLocation loc = SourceLocation::current()) noexcept {
         return this->attach(waiting.promise(), loc);
     }
 
-    Error await_resume() noexcept { return result; }
+    inline Error await_resume() noexcept { return result; }
 };
 
 } // namespace
 
 Task<void, Error> queue(UniqueFn<void()> fn, UniqueFn<void()> on_cancel, EventLoop &loop) {
-    WorkOp op(std::move(fn), std::move(on_cancel));
+    WorkOp op(loia::move(fn), loia::move(on_cancel));
 
     auto work_cb = [](uv_work_t *req) {
         auto *holder = static_cast<WorkOp *>(req->data);
-        LIGHTER_ASSERT(holder != nullptr);
+        detail::check_assert(holder != nullptr, "holder != nullptr");
         holder->fn();
     };
 
     auto after_cb = [](uv_work_t *req, i32 status) {
         auto *holder = static_cast<WorkOp *>(req->data);
-        LIGHTER_ASSERT(holder != nullptr);
+        detail::check_assert(holder != nullptr, "holder != nullptr");
 
         holder->mark_cancelled_if(status);
         holder->result = uv::status_to_error(status);
@@ -71,17 +67,17 @@ Task<void, Error> queue(UniqueFn<void()> fn, UniqueFn<void()> on_cancel, EventLo
     op.result.clear();
     op.req.data = &op;
 
-    if (auto err = uv::queue_work(loop, op.req, work_cb, after_cb)) {
+    if (auto err = uv::queue_work(uv::from_native_loop(loop.native_handle()), op.req, work_cb, after_cb)) {
         co_await fail(err);
     }
 
     if (auto err = co_await op) {
-        co_await fail(std::move(err));
+        co_await fail(loia::move(err));
     }
 }
 
 Task<void, Error> queue(UniqueFn<void()> fn, EventLoop &loop) {
-    return queue(std::move(fn), UniqueFn<void()>([] {}), loop);
+    return queue(loia::move(fn), UniqueFn<void()>([] {}), loop);
 }
 
 } // namespace lighter

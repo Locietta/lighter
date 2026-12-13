@@ -1,4 +1,7 @@
-#include "runtime.h"
+module lighter.http;
+
+import :detail;
+import lighter.internal.curl;
 
 namespace lighter::http::detail {
 
@@ -6,7 +9,7 @@ curl::EasyError ensure_curl_runtime() noexcept {
     struct RuntimeState {
         RuntimeState() noexcept : code(curl::global_init()) {}
 
-        ~RuntimeState() {
+        ~RuntimeState() noexcept {
             if (curl::ok(code)) {
                 curl::global_cleanup();
             }

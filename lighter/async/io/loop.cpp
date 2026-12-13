@@ -1,49 +1,46 @@
-#include "loop.h"
+module lighter.async;
 
-#include <atomic>
-#include <deque>
-#include <mutex>
-#include <vector>
-
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
-#include <lighter/async/detail/libuv_helper.h>
-#include <lighter/async/io/watcher.h>
-#include <lighter/async/runtime/node.h>
+import :native;
+import lighter.internal.uv;
+import loia.core;
+import loia.containers.seq;
+import loia.sys;
 
 namespace lighter {
 
 struct Relay::Self {
     uv_async_t async = {};
-    std::mutex mutex;
-    std::vector<UniqueFn<void()>> queue;
-    std::atomic<i32> count{0};
+    loia::Mutex<> mutex;
+    loia::Vec<UniqueFn<void()>> queue;
+    loia::Atomic<i32> count{0};
 };
 
 struct EventLoop::Self : Relay::Self {
+    static inline void destroy(Self *p) noexcept { delete p; }
+
     uv_loop_t loop = {};
     uv_idle_t idle = {};
     uv_check_t check = {};
     bool idle_running = false;
     bool check_running = false;
-    std::deque<AsyncNode *> tasks;
-    std::deque<AsyncNode *> deferred;
+    loia::Ring<AsyncNode *> tasks;
+    loia::Ring<AsyncNode *> deferred;
     /// Ops suspended via yield(). New ops land in `yields_staged`; each()
     /// promotes the staged batch to `yields_ready` and completes the batch
     /// promoted by the previous each(). The two-step promotion guarantees an
     /// op never resumes in the iteration that enqueued it, no matter which
     /// callback phase (Timer, Idle, poll, Check) it was enqueued from.
-    std::deque<IoOp *> yields_staged;
-    std::deque<IoOp *> yields_ready;
-    std::vector<UniqueFn<void()>> destroy_callbacks;
+    loia::Ring<IoOp *> yields_staged;
+    loia::Ring<IoOp *> yields_ready;
+    loia::Vec<UniqueFn<void()>> destroy_callbacks;
 };
 
 static void on_relay(uv_async_t *handle) {
     auto *self = static_cast<EventLoop::Self *>(handle->data);
-    std::vector<UniqueFn<void()>> batch;
+    loia::Vec<UniqueFn<void()>> batch;
     {
-        std::lock_guard lock(self->mutex);
-        batch = std::move(self->queue);
+        auto lock = self->mutex.lock();
+        batch = loia::move(self->queue);
     }
     for (auto &cb : batch) {
         cb();
@@ -57,8 +54,8 @@ static void on_relay(uv_async_t *handle) {
     // decrement in ~Relay: it guarantees every send() on the destroyed
     // relays is already visible in the queue, so checking both under the
     // Mutex is race-free.
-    std::lock_guard lock(self->mutex);
-    if (self->count.load(std::memory_order_acquire) == 0 && self->queue.empty()) {
+    auto lock = self->mutex.lock();
+    if (self->count.load(loia::MemoryOrder::Acquire) == 0 && self->queue.empty()) {
         uv::unref(*handle);
     }
 }
@@ -69,13 +66,13 @@ Relay::Relay(Relay::Self *p, KeepAlive keep_alive) noexcept : self(p) {
     }
 }
 
-Relay::Relay(Relay &&other) noexcept : self(std::exchange(other.self, nullptr)), holds(std::exchange(other.holds, 0)) {}
+Relay::Relay(Relay &&other) noexcept : self(loia::exchange(other.self, nullptr)), holds(loia::exchange(other.holds, 0)) {}
 
 Relay &Relay::operator=(Relay &&other) noexcept {
     if (this != &other) {
         release_hold();
-        self = std::exchange(other.self, nullptr);
-        holds = std::exchange(other.holds, 0);
+        self = loia::exchange(other.self, nullptr);
+        holds = loia::exchange(other.holds, 0);
     }
     return *this;
 }
@@ -90,8 +87,8 @@ Relay::~Relay() { release_hold(); }
 /// check from slipping between the two steps: it either sees the old count
 /// and is woken again, or sees zero after the wakeup was already queued.
 static void wake_and_drop_hold(Relay::Self *self) noexcept {
-    std::lock_guard lock(self->mutex);
-    self->count.fetch_sub(1, std::memory_order_release);
+    auto lock = self->mutex.lock();
+    self->count.fetch_sub(1, loia::MemoryOrder::Release);
     uv::async_send(self->async);
 }
 
@@ -107,8 +104,8 @@ void Relay::send(UniqueFn<void()> callback) {
     if (!self) {
         return;
     }
-    std::lock_guard lock(self->mutex);
-    self->queue.push_back(std::move(callback));
+    auto lock = self->mutex.lock();
+    self->queue.push_back(loia::move(callback));
     uv::async_send(self->async);
 }
 
@@ -116,13 +113,13 @@ void Relay::hold() noexcept {
     if (!self || holds++ > 0) {
         return;
     }
-    if (self->count.fetch_add(1, std::memory_order_relaxed) == 0) {
+    if (self->count.fetch_add(1, loia::MemoryOrder::Relaxed) == 0) {
         uv::ref(self->async);
     }
 }
 
 void Relay::release() noexcept {
-    LIGHTER_ASSERT(!self || holds > 0);
+    detail::check_assert(!self || holds > 0, "!self || holds > 0");
     if (!self || holds == 0) {
         return;
     }
@@ -137,7 +134,7 @@ Relay EventLoop::create_relay(Relay::KeepAlive keep_alive) { return Relay(self.g
 static thread_local EventLoop *current_loop = nullptr;
 
 EventLoop &EventLoop::current() {
-    LIGHTER_ASSERT(has_current());
+    detail::check_assert(has_current(), "has_current()");
     return *current_loop;
 }
 
@@ -154,9 +151,9 @@ void each(uv_idle_t *idle) {
 
     // Promote the staged yields and snapshot the Task batch up front:
     // anything produced by the resumes below belongs to a later iteration.
-    auto yielded = std::move(self->yields_ready);
-    self->yields_ready = std::move(self->yields_staged);
-    auto all = std::move(self->tasks);
+    auto yielded = loia::move(self->yields_ready);
+    self->yields_ready = loia::move(self->yields_staged);
+    auto all = loia::move(self->tasks);
 
     for (auto &task : all) {
         task->resume();
@@ -173,9 +170,9 @@ void each(uv_idle_t *idle) {
 }
 
 void EventLoop::schedule(AsyncNode &frame, SourceLocation loc) {
-    LIGHTER_ASSERT(self != nullptr && frame.state == AsyncNode::PENDING);
+    detail::check_assert(self != nullptr && frame.state == AsyncNode::PENDING, "self != nullptr && frame.state == AsyncNode::PENDING");
     frame.state = AsyncNode::RUNNING;
-    frame.location = loc;
+    frame.set_location(loc);
     auto &loop = *this;
     if (!loop->idle_running && loop->tasks.empty()) {
         loop->idle_running = true;
@@ -185,9 +182,9 @@ void EventLoop::schedule(AsyncNode &frame, SourceLocation loc) {
 }
 
 void EventLoop::start(AsyncNode &frame, SourceLocation loc) {
-    LIGHTER_ASSERT(self != nullptr && frame.state == AsyncNode::PENDING);
+    detail::check_assert(self != nullptr && frame.state == AsyncNode::PENDING, "self != nullptr && frame.state == AsyncNode::PENDING");
     frame.state = AsyncNode::RUNNING;
-    frame.location = loc;
+    frame.set_location(loc);
 
     auto *previous = current_loop;
     current_loop = this;
@@ -197,7 +194,7 @@ void EventLoop::start(AsyncNode &frame, SourceLocation loc) {
 
 static void drain_deferred_queue(EventLoop::Self *self) {
     while (!self->deferred.empty()) {
-        auto batch = std::move(self->deferred);
+        auto batch = loia::move(self->deferred);
         for (auto *node : batch) {
             node->resume();
         }
@@ -225,7 +222,7 @@ void EventLoop::defer_resume(AsyncNode &node) {
 
 void EventLoop::drain_deferred() { drain_deferred_queue(self.get()); }
 
-void EventLoop::on_destroy(UniqueFn<void()> callback) { self->destroy_callbacks.push_back(std::move(callback)); }
+void EventLoop::on_destroy(UniqueFn<void()> callback) { self->destroy_callbacks.push_back(loia::move(callback)); }
 
 YieldAwaiter::YieldAwaiter(EventLoop &loop) noexcept : loop(&loop) {
     // Cancellation needs no action: the op is intentionally left queued, and
@@ -235,7 +232,7 @@ YieldAwaiter::YieldAwaiter(EventLoop &loop) noexcept : loop(&loop) {
     action = +[](IoOp *) {};
 }
 
-std::coroutine_handle<> YieldAwaiter::suspend(AsyncNode &parent_node, SourceLocation loc) noexcept {
+CoroutineHandle<> YieldAwaiter::suspend(AsyncNode &parent_node, SourceLocation loc) noexcept {
     auto *self = loop->operator->();
 
     // Enqueue before attach: when the parent is already cancelled, attach's
@@ -252,8 +249,8 @@ std::coroutine_handle<> YieldAwaiter::suspend(AsyncNode &parent_node, SourceLoca
 
 EventLoop::EventLoop() : self(new Self()) {
     auto &loop = self->loop;
-    if (auto err = uv::loop_init(loop)) {
-        abort();
+    if (uv::loop_init(loop)) {
+        lighter::panic("uv_loop_init failed");
     }
 
     auto &idle = self->idle;
@@ -287,16 +284,16 @@ EventLoop::~EventLoop() {
         }
     };
 
-    LIGHTER_ASSERT(self->count.load(std::memory_order_acquire) == 0);
+    detail::check_assert(self->count.load(loia::MemoryOrder::Acquire) == 0, "self->count.load(loia::MemoryOrder::Acquire) == 0");
 
     {
         // Also waits out a Relay still inside wake_and_drop_hold() on another
         // thread; after this no Relay touches `self` again.
-        std::lock_guard lock(self->mutex);
+        auto lock = self->mutex.lock();
         self->queue.clear();
     }
 
-    auto callbacks = std::move(self->destroy_callbacks);
+    auto callbacks = loia::move(self->destroy_callbacks);
     for (auto &callback : callbacks) {
         callback();
     }
@@ -313,9 +310,9 @@ EventLoop::~EventLoop() {
     }
 }
 
-EventLoop::operator uv_loop_t &() noexcept { return self->loop; }
+void *EventLoop::native_handle() noexcept { return &self->loop; }
 
-EventLoop::operator const uv_loop_t &() const noexcept { return self->loop; }
+const void *EventLoop::native_handle() const noexcept { return &self->loop; }
 
 i32 EventLoop::run() {
     auto previous = current_loop;

@@ -1,8 +1,7 @@
-#include "process.h"
+module;
 
-#include <cerrno>
-#include <csignal>
-#include <tuple>
+#include <errno.h>
+#include <signal.h>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -12,13 +11,16 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <uv.h>
 #endif
 
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
-#include <lighter/async/io/awaiter.h>
-#include <lighter/async/io/loop.h>
-#include <lighter/async/vocab/error.h>
+module lighter.async;
+
+import :native;
+import lighter.internal.uv;
+import loia.core;
+import loia.text;
+import loia.containers.seq;
 
 namespace lighter {
 
@@ -48,12 +50,12 @@ static u32 to_uv_process_flags(const Process::CreationOptions &options) {
         out |= UV_PROCESS_WINDOWS_VERBATIM_ARGUMENTS;
     }
     if (options.windows_file_path_exact_name) {
-        out |= UV_PROCESS_WINDOWS_FILE_PATH_EXACT_NAME;
+        out |= uv::k_process_windows_file_path_exact_name;
     }
     return out;
 }
 
-struct Process::Self : uv::handle<Process::Self, uv_process_t>, uv::LatchedDelivery<Process::ExitStatus> {
+struct Process::Self : uv::handle<Process::Self, uv_process_t>, detail::LatchedDelivery<Process::ExitStatus> {
     uv_process_t handle{};
 #ifdef _WIN32
     /// Job object holding the child and everything it spawns. Closing the last
@@ -115,8 +117,8 @@ Error assign_job(Process::Self &self) {
 
 namespace {
 
-struct ProcessAwait : uv::AwaitOp<ProcessAwait> {
-    using await_base = uv::AwaitOp<ProcessAwait>;
+struct ProcessAwait : detail::AwaitOp<ProcessAwait> {
+    using await_base = detail::AwaitOp<ProcessAwait>;
     using promise_t = Task<Process::WaitResult>::promise_type;
 
     // Process self used to install/remove waiter and active result pointers.
@@ -138,10 +140,9 @@ struct ProcessAwait : uv::AwaitOp<ProcessAwait> {
 
     static void notify(Process::Self &self, Process::ExitStatus status) { self.deliver(status); }
 
-    bool await_ready() const noexcept { return false; }
+    inline bool await_ready() const noexcept { return false; }
 
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          SourceLocation loc = SourceLocation::current()) noexcept {
+    CoroutineHandle<> await_suspend(CoroutineHandle<promise_t> waiting, SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self) {
             return waiting;
         }
@@ -174,7 +175,7 @@ void Process::Self::abort_waiters() noexcept {
 
 Process::Process() noexcept = default;
 
-Process::Process(UniqueHandle<Self> self) noexcept : self(std::move(self)) {}
+Process::Process(UniqueHandle<Self> self) noexcept : self(loia::move(self)) {}
 
 Process::~Process() = default;
 
@@ -210,22 +211,22 @@ Process::Stdio Process::Stdio::pipe(bool readable, bool writable) {
 Result<Process::SpawnResult> Process::spawn(const Options &opts, EventLoop &loop) {
     SpawnResult out{Process(Self::make()), {}, {}, {}};
 
-    std::vector<std::string> argv_storage;
+    loia::Vec<loia::String> argv_storage;
     if (opts.args.empty()) {
         argv_storage.push_back(opts.file);
     } else {
         argv_storage = opts.args;
     }
 
-    std::vector<char *> argv;
+    loia::Vec<char *> argv;
     argv.reserve(argv_storage.size() + 1);
     for (auto &arg : argv_storage) {
         argv.push_back(arg.data());
     }
     argv.push_back(nullptr);
 
-    std::vector<std::string> env_storage = opts.env;
-    std::vector<char *> envp;
+    loia::Vec<loia::String> env_storage = opts.env;
+    loia::Vec<char *> envp;
     if (!env_storage.empty()) {
         envp.reserve(env_storage.size() + 1);
         for (auto &e : env_storage) {
@@ -234,8 +235,8 @@ Result<Process::SpawnResult> Process::spawn(const Options &opts, EventLoop &loop
         envp.push_back(nullptr);
     }
 
-    std::array<Pipe, 3> created_pipes{};
-    std::array<uv_stdio_container_t, 3> stdio{};
+    loia::Array<Pipe, 3> created_pipes{};
+    loia::Array<uv_stdio_container_t, 3> stdio{};
 
     for (usize i = 0; i < opts.streams.size(); ++i) {
         auto &cfg = opts.streams[i];
@@ -267,7 +268,7 @@ Result<Process::SpawnResult> Process::spawn(const Options &opts, EventLoop &loop
 
                 dst.data.stream = static_cast<uv_stream_t *>(pipe->handle());
 
-                created_pipes[i] = std::move(*pipe);
+                created_pipes[i] = loia::move(*pipe);
                 break;
             }
         }
@@ -276,7 +277,7 @@ Result<Process::SpawnResult> Process::spawn(const Options &opts, EventLoop &loop
     uv_process_options_t uv_opts{};
     uv_opts.exit_cb = +[](uv_process_t *handle, i64 exit_status, i32 term_signal) {
         auto *self = static_cast<Process::Self *>(handle->data);
-        LIGHTER_ASSERT(self != nullptr);
+        detail::check_assert(self != nullptr, "self != nullptr");
 
         ProcessAwait::notify(*self, Process::ExitStatus{exit_status, term_signal});
     };
@@ -301,7 +302,7 @@ Result<Process::SpawnResult> Process::spawn(const Options &opts, EventLoop &loop
     }
 
     auto &proc_handle = self->handle;
-    if (auto err = uv::spawn(loop, proc_handle, uv_opts)) {
+    if (auto err = uv::spawn(uv::from_native_loop(loop.native_handle()), proc_handle, uv_opts)) {
         return outcome_error(err);
     }
 
@@ -310,7 +311,7 @@ Result<Process::SpawnResult> Process::spawn(const Options &opts, EventLoop &loop
         if (auto err = assign_job(*self)) {
             // Without the job the caller could never reach the tree it asked
             // to own; fail loudly rather than hand back a half-tracked child.
-            std::ignore = uv::process_kill(proc_handle, SIGTERM);
+            (void) uv::process_kill(proc_handle, SIGTERM);
             return outcome_error(err);
         }
 #else
@@ -318,9 +319,9 @@ Result<Process::SpawnResult> Process::spawn(const Options &opts, EventLoop &loop
 #endif
     }
 
-    out.stdin_pipe = std::move(created_pipes[0]);
-    out.stdout_pipe = std::move(created_pipes[1]);
-    out.stderr_pipe = std::move(created_pipes[2]);
+    out.stdin_pipe = loia::move(created_pipes[0]);
+    out.stdout_pipe = loia::move(created_pipes[1]);
+    out.stderr_pipe = loia::move(created_pipes[2]);
 
     return out;
 }

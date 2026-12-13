@@ -1,18 +1,13 @@
-#include <csignal>
-#include <semaphore>
-#include <string>
-#include <thread>
-#include <utility>
-#include <vector>
-
 #ifndef _WIN32
+#include <signal.h>
 #include <sys/types.h>
 #include <unistd.h>
 #endif
 
-#include <lighter/async/async.h>
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
+import lighter.async;
+import loia.core;
+import loia.containers.seq;
+import loia.sys;
 
 namespace {
 
@@ -40,13 +35,16 @@ void check_support_table() {
 void check_invalid_sets() {
     EventLoop loop;
     lighter::check(!ControlEventSource::create({}, loop), "an empty control set must be rejected");
-    lighter::check(!ControlEventSource::create({ControlEventKind::INTERRUPT, ControlEventKind::INTERRUPT}, loop),
-                   "duplicate controls must be rejected");
+    lighter::check(
+        !ControlEventSource::create(loia::Array<ControlEventKind, 2>{ControlEventKind::INTERRUPT, ControlEventKind::INTERRUPT}, loop),
+        "duplicate controls must be rejected");
 
 #ifdef _WIN32
-    lighter::check(!ControlEventSource::create({ControlEventKind::TERMINATE}, loop), "unsupported Windows controls must be rejected");
+    lighter::check(!ControlEventSource::create(loia::Array<ControlEventKind, 1>{ControlEventKind::TERMINATE}, loop),
+                   "unsupported Windows controls must be rejected");
 #else
-    lighter::check(!ControlEventSource::create({ControlEventKind::BREAK}, loop), "unsupported POSIX controls must be rejected");
+    lighter::check(!ControlEventSource::create(loia::Array<ControlEventKind, 1>{ControlEventKind::BREAK}, loop),
+                   "unsupported POSIX controls must be rejected");
 #endif
 }
 
@@ -55,7 +53,7 @@ void check_loop_holds_nest() {
     Relay inert;
     inert.release();
 
-    auto source = ControlEventSource::create({ControlEventKind::INTERRUPT}, loop);
+    auto source = ControlEventSource::create(loia::Array<ControlEventKind, 1>{ControlEventKind::INTERRUPT}, loop);
     lighter::check(source.has_value(), "ControlEventSource::create failed");
     lighter::check(!source->holding_loop(), "a fresh control source must not hold the loop");
 
@@ -109,7 +107,8 @@ void run_isolated(Fn &&make_task) {
 }
 
 Task<void, Error> reports_control(ControlEventKind &received) {
-    auto source = ControlEventSource::create({ControlEventKind::INTERRUPT, ControlEventKind::TERMINATE}, EventLoop::current());
+    auto source = ControlEventSource::create(loia::Array<ControlEventKind, 2>{ControlEventKind::INTERRUPT, ControlEventKind::TERMINATE},
+                                             EventLoop::current());
     lighter::check(source.has_value(), "ControlEventSource::create failed");
 
     Event waiting;
@@ -119,18 +118,19 @@ Task<void, Error> reports_control(ControlEventKind &received) {
     };
     auto raiser = [&waiting]() -> Task<void, Error> {
         co_await waiting.wait();
-        std::raise(SIGTERM);
+        ::raise(SIGTERM);
     };
     auto result = co_await WhenAll(waiter(), raiser());
-    received = std::get<0>(*result);
+    received = loia::get<0>(*result);
 }
 
-Task<void, Error> queues_controls(std::vector<ControlEventKind> &received) {
-    auto source = ControlEventSource::create({ControlEventKind::INTERRUPT, ControlEventKind::TERMINATE}, EventLoop::current());
+Task<void, Error> queues_controls(loia::Vec<ControlEventKind> &received) {
+    auto source = ControlEventSource::create(loia::Array<ControlEventKind, 2>{ControlEventKind::INTERRUPT, ControlEventKind::TERMINATE},
+                                             EventLoop::current());
     lighter::check(source.has_value(), "ControlEventSource::create failed");
 
-    std::raise(SIGINT);
-    std::raise(SIGTERM);
+    ::raise(SIGINT);
+    ::raise(SIGTERM);
     received.push_back(co_await source->next().or_fail());
     received.push_back(co_await source->next().or_fail());
 }
@@ -147,7 +147,7 @@ Task<void, Error> interrupt_cancels_work(bool &cancelled, i32 &count) {
     };
     auto raiser = [&started, &interrupts]() -> Task<void, Error> {
         co_await started.wait();
-        std::raise(SIGINT);
+        ::raise(SIGINT);
         auto received = co_await interrupts->next().or_fail();
         lighter::check(received == ControlEventKind::INTERRUPT, "InterruptSource must observe the raised control");
     };
@@ -157,16 +157,22 @@ Task<void, Error> interrupt_cancels_work(bool &cancelled, i32 &count) {
 }
 
 Task<void, Error> wait_keeps_loop_alive(bool &resumed) {
-    auto source = ControlEventSource::create({ControlEventKind::INTERRUPT}, EventLoop::current());
+    auto source = ControlEventSource::create(loia::Array<ControlEventKind, 1>{ControlEventKind::INTERRUPT}, EventLoop::current());
     lighter::check(source.has_value(), "ControlEventSource::create failed");
 
-    std::binary_semaphore start_signal{0};
-    std::thread signal_thread([&start_signal] {
-        start_signal.acquire();
+    loia::Mutex<bool> started{false};
+    loia::CondVar start_signal;
+    loia::Thread signal_thread([&start_signal, &started] {
+        auto guard = started.lock();
+        start_signal.wait(guard, [](bool ready) { return ready; });
         ::kill(::getpid(), SIGINT);
     });
 
-    start_signal.release();
+    {
+        auto guard = started.lock();
+        *guard = true;
+        start_signal.notify_one();
+    }
     auto event = co_await source->next().catch_cancel();
     signal_thread.join();
     resumed = event.has_value() && *event == ControlEventKind::INTERRUPT;
@@ -183,7 +189,7 @@ i32 run_all() {
 
 #ifndef _WIN32
     auto received = ControlEventKind::QUIT;
-    std::vector<ControlEventKind> queued;
+    loia::Vec<ControlEventKind> queued;
     bool cancelled = false;
     i32 interrupt_count = 0;
     bool kept_alive = false;
@@ -194,7 +200,8 @@ i32 run_all() {
     run_isolated([&] { return wait_keeps_loop_alive(kept_alive); });
 
     lighter::check(received == ControlEventKind::TERMINATE, "SIGTERM must map to TERMINATE");
-    lighter::check(queued == std::vector{ControlEventKind::INTERRUPT, ControlEventKind::TERMINATE}, "controls must retain delivery order");
+    lighter::check(queued.size() == 2 && queued[0] == ControlEventKind::INTERRUPT && queued[1] == ControlEventKind::TERMINATE,
+                   "controls must retain delivery order");
     lighter::check(cancelled, "a fatal control must cancel guarded work");
     lighter::check(interrupt_count == 1, "one fatal control must increment once");
     lighter::check(kept_alive, "a pending control wait must keep the loop alive");

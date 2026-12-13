@@ -1,8 +1,10 @@
-#include "types.h"
+module lighter.http;
+
+import loia.core;
 
 namespace lighter::http {
 
-std::string_view status_reason(i32 status) noexcept {
+loia::StrView status_reason(i32 status) noexcept {
     switch (status) {
         case 100: return "Continue";
         case 101: return "Switching Protocols";

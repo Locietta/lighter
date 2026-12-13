@@ -1,8 +1,4 @@
-#include "system.h"
-
-#if defined(__linux__)
-#include <charconv>
-#endif
+module;
 
 #if defined(__linux__)
 #include <unistd.h>
@@ -20,11 +16,13 @@
 #include <psapi.h>
 #endif
 
-#include <lighter/types.hpp>
-#include <lighter/async/detail/libuv_helper.h>
-#if defined(__linux__)
-#include <lighter/async/io/fs.h>
-#endif
+module lighter.async;
+
+import :native;
+import lighter.internal.uv;
+import loia.core;
+import loia.text;
+import loia.containers.seq;
 
 namespace lighter::sys {
 
@@ -47,7 +45,7 @@ Result<usize> resident_memory() {
     return rss;
 }
 
-Result<std::vector<CpuCore>> cpu_cores() {
+Result<loia::Vec<CpuCore>> cpu_cores() {
     uv_cpu_info_t *infos = nullptr;
     i32 count = 0;
     if (auto err = uv::cpu_info(infos, count)) {
@@ -61,19 +59,19 @@ Result<std::vector<CpuCore>> cpu_cores() {
         ~Guard() { uv::free_cpu_info(p, n); }
     } cleanup{infos, count};
 
-    std::vector<CpuCore> result;
+    loia::Vec<CpuCore> result;
     result.reserve(static_cast<usize>(count));
     for (i32 i = 0; i < count; ++i) {
         auto &src = infos[i];
         CpuCore core;
         core.model = src.model ? src.model : "";
         core.speed_mhz = src.speed;
-        core.times.user = std::chrono::milliseconds(src.cpu_times.user);
-        core.times.nice = std::chrono::milliseconds(src.cpu_times.nice);
-        core.times.sys = std::chrono::milliseconds(src.cpu_times.sys);
-        core.times.idle = std::chrono::milliseconds(src.cpu_times.idle);
-        core.times.irq = std::chrono::milliseconds(src.cpu_times.irq);
-        result.push_back(std::move(core));
+        core.times.user = loia::Duration::ms(src.cpu_times.user);
+        core.times.nice = loia::Duration::ms(src.cpu_times.nice);
+        core.times.sys = loia::Duration::ms(src.cpu_times.sys);
+        core.times.idle = loia::Duration::ms(src.cpu_times.idle);
+        core.times.irq = loia::Duration::ms(src.cpu_times.irq);
+        result.push_back(loia::move(core));
     }
     return result;
 }
@@ -91,8 +89,8 @@ Result<UnameInfo> uname() {
 /// Helper: call a libuv string-returning Function with stack buffer,
 /// retry with heap allocation on UV_ENOBUFS.
 template <typename Fn>
-static Result<std::string> read_uv_string(Fn &&fn, usize initial_size) {
-    std::string buf(initial_size, '\0');
+static Result<loia::String> read_uv_string(Fn &&fn, usize initial_size) {
+    auto buf = loia::String::repeated('\0', initial_size);
     usize size = buf.size();
     auto err = fn(buf.data(), size);
     if (err == Error::k_no_buffer_space_available) {
@@ -107,23 +105,23 @@ static Result<std::string> read_uv_string(Fn &&fn, usize initial_size) {
     return buf;
 }
 
-Result<std::string> hostname() {
+Result<loia::String> hostname() {
     return read_uv_string([](char *buf, usize &size) { return uv::os_gethostname(buf, size); }, 256);
 }
 
-Result<std::chrono::duration<f64>> uptime() {
+Result<loia::Duration> uptime() {
     f64 value = 0;
     if (auto err = uv::uptime(value)) {
         return outcome_error(err);
     }
-    return std::chrono::duration<f64>(value);
+    return loia::Duration::from_seconds_f64(value);
 }
 
-Result<std::string> home_directory() {
+Result<loia::String> home_directory() {
     return read_uv_string([](char *buf, usize &size) { return uv::os_homedir(buf, size); }, 1024);
 }
 
-Result<std::string> temp_directory() {
+Result<loia::String> temp_directory() {
     return read_uv_string([](char *buf, usize &size) { return uv::os_tmpdir(buf, size); }, 1024);
 }
 
@@ -171,7 +169,7 @@ Result<ProcessStat> process(i32 pid) {
     stat.pid = pid;
 
 #if defined(__linux__)
-    auto proc_path = "/proc/" + std::to_string(pid);
+    auto proc_path = loia::format("/proc/{}", pid);
 
     auto skip_field = [](const char *&cur, const char *end) {
         while (cur < end && *cur == ' ') {
@@ -186,10 +184,10 @@ Result<ProcessStat> process(i32 pid) {
         while (cur < end && *cur == ' ') {
             ++cur;
         }
-        u64 val = 0;
-        auto [ptr, ec] = std::from_chars(cur, end, val);
-        cur = ptr;
-        return (ec == std::errc{}) ? val : 0;
+        auto parsed = loia::from_chars_prefix<u64>({cur, static_cast<usize>(end - cur)});
+        if (!parsed) return 0;
+        cur = end - parsed->rest.size();
+        return parsed->value;
     };
 
     // Memory from /proc/<pid>/statm: "vsize_pages rss_pages ..." (all in pages).
@@ -217,8 +215,8 @@ Result<ProcessStat> process(i32 pid) {
         auto content = fs::sync::read_to_string(proc_path + "/stat");
         if (content) {
             auto rp = content->rfind(')');
-            if (rp != std::string::npos && rp + 1 < content->size()) {
-                const char *cur = content->data() + rp + 1;
+            if (rp && *rp + 1 < content->size()) {
+                const char *cur = content->data() + *rp + 1;
                 const char *end = content->data() + content->size();
 
                 skip_field(cur, end); // state (3)
@@ -239,8 +237,8 @@ Result<ProcessStat> process(i32 pid) {
                     hz = 100;
                 }
                 auto uhz = static_cast<u64>(hz);
-                stat.user_time = std::chrono::microseconds(utime_ticks * 1'000'000ULL / uhz);
-                stat.system_time = std::chrono::microseconds(stime_ticks * 1'000'000ULL / uhz);
+                stat.user_time = loia::Duration::us(utime_ticks * 1'000'000ULL / uhz);
+                stat.system_time = loia::Duration::us(stime_ticks * 1'000'000ULL / uhz);
             }
         }
     }
@@ -263,8 +261,8 @@ Result<ProcessStat> process(i32 pid) {
 
     stat.rss = pti.pti_resident_size;
     stat.vsize = pti.pti_virtual_size;
-    stat.user_time = std::chrono::microseconds(pti.pti_total_user / 1000);
-    stat.system_time = std::chrono::microseconds(pti.pti_total_system / 1000);
+    stat.user_time = loia::Duration::us(pti.pti_total_user / 1000);
+    stat.system_time = loia::Duration::us(pti.pti_total_system / 1000);
     stat.major_faults = pti.pti_pageins;
     stat.minor_faults = pti.pti_faults - pti.pti_pageins;
     stat.voluntary_context_switches = pti.pti_csw;
@@ -302,8 +300,8 @@ Result<ProcessStat> process(i32 pid) {
             u64 t = (static_cast<u64>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
             return t / 10; // 100-ns intervals -> microseconds
         };
-        stat.user_time = std::chrono::microseconds(to_us(user_time));
-        stat.system_time = std::chrono::microseconds(to_us(kernel_time));
+        stat.user_time = loia::Duration::us(to_us(user_time));
+        stat.system_time = loia::Duration::us(to_us(kernel_time));
     }
 
     if (!is_self) {

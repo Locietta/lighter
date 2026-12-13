@@ -1,17 +1,4 @@
-#include "control.h"
-
-#include <array>
-#include <atomic>
-#include <chrono>
-#include <memory>
-#include <mutex>
-#include <optional>
-#include <thread>
-#include <utility>
-#include <vector>
-
-#include <lighter/async/detail/libuv_helper.h>
-#include <lighter/async/detail/native_event_queue.h>
+module;
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -22,12 +9,21 @@
 #endif
 #include <windows.h>
 #else
-#include <cerrno>
-#include <csignal>
+#include <errno.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
 #endif
+
+module lighter.async;
+
+import :native;
+import lighter.internal.uv;
+import loia.core;
+import loia.mem;
+import loia.containers.seq;
+import loia.sys;
 
 namespace lighter {
 
@@ -46,7 +42,7 @@ constexpr u32 kind_bit(ControlEventKind kind) noexcept { return u32{1} << kind_i
 } // namespace
 
 struct ControlEventSource::Self {
-    std::shared_ptr<detail::NativeEventQueue<ControlEventKind>> delivery = std::make_shared<detail::NativeEventQueue<ControlEventKind>>();
+    loia::Arc<detail::NativeEventQueue<ControlEventKind>> delivery = loia::make_arc<detail::NativeEventQueue<ControlEventKind>>();
     Relay relay;
     u32 watched = 0;
     isize registry_slot = -1;
@@ -55,7 +51,7 @@ struct ControlEventSource::Self {
 #ifdef _WIN32
     HANDLE ready = nullptr;
     HANDLE stop = nullptr;
-    std::array<std::atomic<u32>, k_control_kind_count> pending{};
+    loia::Array<loia::Atomic<u32>, k_control_kind_count> pending{};
 #else
     i32 signal_read = -1;
     i32 signal_write = -1;
@@ -63,11 +59,11 @@ struct ControlEventSource::Self {
     i32 stop_write = -1;
 #endif
 
-    bool watches(ControlEventKind kind) const noexcept { return (watched & kind_bit(kind)) != 0; }
+    inline bool watches(ControlEventKind kind) const noexcept { return (watched & kind_bit(kind)) != 0; }
 
     void post(ControlEventKind kind) {
         auto queue = delivery;
-        relay.send([queue = std::move(queue), kind] { queue->push(kind); });
+        relay.send([queue = loia::move(queue), kind] { queue->push(kind); });
     }
 
     void shutdown() noexcept;
@@ -82,12 +78,12 @@ struct ControlEventSource::Self {
 
 namespace {
 
-std::array<std::atomic<ControlEventSource::Self *>, k_max_control_sources> g_sources{};
-std::atomic<u32> g_active_handlers{0};
-std::mutex g_registry_mutex;
+loia::Array<loia::Atomic<ControlEventSource::Self *>, k_max_control_sources> g_sources{};
+loia::Atomic<u32> g_active_handlers{0};
+loia::Mutex<> g_registry_mutex;
 
-static_assert(std::atomic<ControlEventSource::Self *>::is_always_lock_free);
-static_assert(std::atomic<u32>::is_always_lock_free);
+static_assert(loia::Atomic<ControlEventSource::Self *>::is_always_lock_free);
+static_assert(loia::Atomic<u32>::is_always_lock_free);
 
 // unpublish() and the native handlers form a Dekker pair: unpublish stores the
 // empty slot and then loads the handler count, a handler bumps the count and
@@ -96,15 +92,15 @@ static_assert(std::atomic<u32>::is_always_lock_free);
 // deleted Self or write to a closed fd. All four accesses are seq_cst; then
 // at least one side observes the other.
 void wait_for_handlers() noexcept {
-    while (g_active_handlers.load(std::memory_order_seq_cst) != 0) {
-        std::this_thread::yield();
+    while (g_active_handlers.load(loia::MemoryOrder::SeqCst) != 0) {
+        loia::this_thread::yield();
     }
 }
 
 void publish(ControlEventSource::Self &self) {
     for (usize i = 0; i < g_sources.size(); ++i) {
         ControlEventSource::Self *empty = nullptr;
-        if (g_sources[i].compare_exchange_strong(empty, &self, std::memory_order_release, std::memory_order_relaxed)) {
+        if (g_sources[i].compare_exchange_strong(empty, &self, loia::MemoryOrder::Release, loia::MemoryOrder::Relaxed)) {
             self.registry_slot = static_cast<isize>(i);
             return;
         }
@@ -115,48 +111,48 @@ void unpublish(ControlEventSource::Self &self) noexcept {
     if (self.registry_slot < 0) {
         return;
     }
-    g_sources[static_cast<usize>(self.registry_slot)].store(nullptr, std::memory_order_seq_cst);
+    g_sources[static_cast<usize>(self.registry_slot)].store(nullptr, loia::MemoryOrder::SeqCst);
     self.registry_slot = -1;
     wait_for_handlers();
 }
 
 #ifdef _WIN32
 
-std::atomic<u32> g_windows_source_count{0};
+loia::Atomic<u32> g_windows_source_count{0};
 
 /// How long a terminating console control (close, logoff, shutdown) holds
 /// the process open for the application to handle it.
 constexpr DWORD k_close_grace_ms = 4500;
 
-std::optional<ControlEventKind> from_windows_control(DWORD value) noexcept {
+loia::Optional<ControlEventKind> from_windows_control(DWORD value) noexcept {
     switch (value) {
         case CTRL_C_EVENT: return ControlEventKind::INTERRUPT;
         case CTRL_BREAK_EVENT: return ControlEventKind::BREAK;
         case CTRL_CLOSE_EVENT: return ControlEventKind::HANGUP;
         case CTRL_LOGOFF_EVENT: return ControlEventKind::LOGOFF;
         case CTRL_SHUTDOWN_EVENT: return ControlEventKind::SHUTDOWN;
-        default: return std::nullopt;
+        default: return loia::nullopt;
     }
 }
 
 BOOL WINAPI control_handler(DWORD value) {
     // seq_cst: see wait_for_handlers().
-    g_active_handlers.fetch_add(1, std::memory_order_seq_cst);
+    g_active_handlers.fetch_add(1, loia::MemoryOrder::SeqCst);
 
     bool handled = false;
     if (auto kind = from_windows_control(value)) {
         for (auto &slot : g_sources) {
-            auto *source = slot.load(std::memory_order_seq_cst);
+            auto *source = slot.load(loia::MemoryOrder::SeqCst);
             if (!source || !source->watches(*kind)) {
                 continue;
             }
-            source->pending[kind_index(*kind)].fetch_add(1, std::memory_order_relaxed);
+            source->pending[kind_index(*kind)].fetch_add(1, loia::MemoryOrder::Relaxed);
             SetEvent(source->ready);
             handled = true;
         }
     }
 
-    g_active_handlers.fetch_sub(1, std::memory_order_release);
+    g_active_handlers.fetch_sub(1, loia::MemoryOrder::Release);
 
     // For close, logoff and shutdown Windows terminates the process as soon
     // as the handler returns, which would kill it before the loop even saw
@@ -173,15 +169,15 @@ BOOL WINAPI control_handler(DWORD value) {
 }
 
 Error register_native(ControlEventSource::Self &self) {
-    std::lock_guard lock(g_registry_mutex);
+    auto lock = g_registry_mutex.lock();
 
     publish(self);
     if (self.registry_slot < 0) {
         return Error::k_no_buffer_space_available;
     }
 
-    if (g_windows_source_count.fetch_add(1, std::memory_order_relaxed) == 0 && !SetConsoleCtrlHandler(control_handler, TRUE)) {
-        g_windows_source_count.fetch_sub(1, std::memory_order_relaxed);
+    if (g_windows_source_count.fetch_add(1, loia::MemoryOrder::Relaxed) == 0 && !SetConsoleCtrlHandler(control_handler, TRUE)) {
+        g_windows_source_count.fetch_sub(1, loia::MemoryOrder::Relaxed);
         unpublish(self);
         return Error::k_io_error;
     }
@@ -189,13 +185,13 @@ Error register_native(ControlEventSource::Self &self) {
 }
 
 void unregister_native(ControlEventSource::Self &self) noexcept {
-    std::lock_guard lock(g_registry_mutex);
+    auto lock = g_registry_mutex.lock();
     if (self.registry_slot < 0) {
         return;
     }
 
     unpublish(self);
-    if (g_windows_source_count.fetch_sub(1, std::memory_order_relaxed) == 1) {
+    if (g_windows_source_count.fetch_sub(1, loia::MemoryOrder::Relaxed) == 1) {
         SetConsoleCtrlHandler(control_handler, FALSE);
     }
 }
@@ -212,7 +208,7 @@ void run_worker(ControlEventSource::Self *self) {
         }
 
         for (usize i = 0; i < self->pending.size(); ++i) {
-            auto count = self->pending[i].exchange(0, std::memory_order_acq_rel);
+            auto count = self->pending[i].exchange(0, loia::MemoryOrder::AcqRel);
             while (count-- > 0) {
                 self->post(static_cast<ControlEventKind>(i));
             }
@@ -227,7 +223,7 @@ struct PosixRegistration {
     struct sigaction previous{};
 };
 
-std::array<PosixRegistration, k_control_kind_count> g_posix_registrations{};
+loia::Array<PosixRegistration, k_control_kind_count> g_posix_registrations{};
 
 i32 native_signal(ControlEventKind kind) noexcept {
     switch (kind) {
@@ -243,26 +239,26 @@ i32 native_signal(ControlEventKind kind) noexcept {
     return -1;
 }
 
-std::optional<ControlEventKind> from_posix_signal(i32 value) noexcept {
+loia::Optional<ControlEventKind> from_posix_signal(i32 value) noexcept {
     switch (value) {
         case SIGINT: return ControlEventKind::INTERRUPT;
         case SIGTERM: return ControlEventKind::TERMINATE;
         case SIGHUP: return ControlEventKind::HANGUP;
         case SIGQUIT: return ControlEventKind::QUIT;
         case SIGTSTP: return ControlEventKind::SUSPEND;
-        default: return std::nullopt;
+        default: return loia::nullopt;
     }
 }
 
 extern "C" void posix_control_handler(i32 value) {
     const i32 saved_errno = errno;
     // seq_cst: see wait_for_handlers().
-    g_active_handlers.fetch_add(1, std::memory_order_seq_cst);
+    g_active_handlers.fetch_add(1, loia::MemoryOrder::SeqCst);
 
     if (auto kind = from_posix_signal(value)) {
         const auto byte = static_cast<u8>(*kind);
         for (auto &slot : g_sources) {
-            auto *source = slot.load(std::memory_order_seq_cst);
+            auto *source = slot.load(loia::MemoryOrder::SeqCst);
             if (!source || !source->watches(*kind)) {
                 continue;
             }
@@ -270,7 +266,7 @@ extern "C" void posix_control_handler(i32 value) {
         }
     }
 
-    g_active_handlers.fetch_sub(1, std::memory_order_release);
+    g_active_handlers.fetch_sub(1, loia::MemoryOrder::Release);
     errno = saved_errno;
 }
 
@@ -294,9 +290,9 @@ Error make_pipe(i32 (&fds)[2]) {
 }
 
 Error register_native(ControlEventSource::Self &self) {
-    std::lock_guard lock(g_registry_mutex);
+    auto lock = g_registry_mutex.lock();
 
-    std::vector<ControlEventKind> installed;
+    loia::Vec<ControlEventKind> installed;
     for (usize i = 0; i < k_control_kind_count; ++i) {
         const auto kind = static_cast<ControlEventKind>(i);
         if (!self.watches(kind)) {
@@ -340,7 +336,7 @@ Error register_native(ControlEventSource::Self &self) {
 }
 
 void unregister_native(ControlEventSource::Self &self) noexcept {
-    std::lock_guard lock(g_registry_mutex);
+    auto lock = g_registry_mutex.lock();
     if (self.registry_slot < 0) {
         return;
     }
@@ -360,7 +356,7 @@ void unregister_native(ControlEventSource::Self &self) noexcept {
 
 void run_worker(ControlEventSource::Self *self) {
     struct pollfd fds[] = {{self->stop_read, POLLIN, 0}, {self->signal_read, POLLIN, 0}};
-    std::array<u8, 128> buffer{};
+    loia::Array<u8, 128> buffer{};
 
     while (true) {
         const i32 result = ::poll(fds, 2, -1);
@@ -407,7 +403,7 @@ bool control_event_supported(ControlEventKind kind) noexcept {
 
 ControlEventSource::ControlEventSource() noexcept = default;
 
-ControlEventSource::ControlEventSource(UniqueHandle<Self> self) noexcept : self(std::move(self)) {}
+ControlEventSource::ControlEventSource(UniqueHandle<Self> self) noexcept : self(loia::move(self)) {}
 
 ControlEventSource::~ControlEventSource() = default;
 
@@ -417,7 +413,7 @@ ControlEventSource &ControlEventSource::operator=(ControlEventSource &&other) no
 
 ControlEventSource::Self *ControlEventSource::operator->() noexcept { return self.get(); }
 
-Result<ControlEventSource> ControlEventSource::create(std::span<const ControlEventKind> kinds, EventLoop &loop) {
+Result<ControlEventSource> ControlEventSource::create(loia::Span<const ControlEventKind> kinds, EventLoop &loop) {
     if (kinds.empty()) {
         return outcome_error(Error::k_invalid_argument);
     }
@@ -462,11 +458,7 @@ Result<ControlEventSource> ControlEventSource::create(std::span<const ControlEve
     if (auto err = self->worker.start<run_worker>(self.get())) {
         return outcome_error(err);
     }
-    return ControlEventSource(std::move(self));
-}
-
-Result<ControlEventSource> ControlEventSource::create(std::initializer_list<ControlEventKind> kinds, EventLoop &loop) {
-    return create(std::span<const ControlEventKind>(kinds.begin(), kinds.size()), loop);
+    return ControlEventSource(loia::move(self));
 }
 
 Task<ControlEventKind, Error> ControlEventSource::next() {
@@ -523,7 +515,7 @@ void ControlEventSource::Self::shutdown() noexcept {
         stop = nullptr;
     }
 #else
-    for (auto *fd : {&signal_read, &signal_write, &stop_read, &stop_write}) {
+    for (auto *fd : loia::Array<i32 *, 4>{&signal_read, &signal_write, &stop_read, &stop_write}) {
         if (*fd >= 0) {
             ::close(*fd);
             *fd = -1;

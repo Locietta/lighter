@@ -1,15 +1,18 @@
-#include "udp.h"
+module;
 
-#include <limits>
-#include <optional>
-#include <span>
-#include <utility>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#endif
+#include <uv.h>
 
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
-#include <lighter/async/io/awaiter.h>
-#include <lighter/async/io/loop.h>
-#include <lighter/async/vocab/error.h>
+module lighter.async;
+
+import :native;
+import lighter.internal.uv;
+import loia.core;
+import loia.text;
+import loia.containers.seq;
 
 namespace lighter {
 
@@ -17,11 +20,11 @@ static Result<Udp::Endpoint> endpoint_from_sockaddr(const sockaddr *addr);
 
 struct Udp::Self : uv::handle<Udp::Self, uv_udp_t> {
     uv_udp_t handle{};
-    uv::QueuedDelivery<Result<Udp::RecvResult>> recv;
-    std::vector<char> buffer;
+    detail::QueuedDelivery<Result<Udp::RecvResult>> recv;
+    loia::Vec<char> buffer;
     bool receiving = false;
 
-    uv::WaiterBinding<Error> send;
+    detail::WaiterBinding<Error> send;
     bool send_inflight = false;
 
     /// Completes a pending recv() with k_operation_aborted.
@@ -42,7 +45,7 @@ constexpr usize k_udp_recv_buffer_size = 64 * 1024;
 
 /// uv_buf_t lengths are 32-bit on Windows. No datagram can be that large, so
 /// report what the kernel would instead of silently truncating the payload.
-bool exceeds_buf_len(std::span<const char> data) noexcept { return data.size() > static_cast<usize>(std::numeric_limits<u32>::max()); }
+bool exceeds_buf_len(loia::Span<const char> data) noexcept { return data.size() > static_cast<usize>(~u32{0}); }
 
 static Udp::Self::pointer make_udp_self() {
     auto self = Udp::Self::make();
@@ -120,8 +123,8 @@ static Udp::RecvFlags to_udp_recv_flags([[maybe_unused]] u32 flags) {
     return out;
 }
 
-struct UdpRecvAwait : uv::AwaitOp<UdpRecvAwait> {
-    using await_base = uv::AwaitOp<UdpRecvAwait>;
+struct UdpRecvAwait : detail::AwaitOp<UdpRecvAwait> {
+    using await_base = detail::AwaitOp<UdpRecvAwait>;
     using promise_t = Task<Udp::RecvResult, Error>::promise_type;
 
     // UDP socket self used to register waiter and manage recv lifecycle.
@@ -145,7 +148,7 @@ struct UdpRecvAwait : uv::AwaitOp<UdpRecvAwait> {
 
     static void on_alloc(uv_handle_t *handle, usize, uv_buf_t *buf) {
         auto *u = static_cast<Udp::Self *>(handle->data);
-        LIGHTER_ASSERT(u != nullptr);
+        detail::check_assert(u != nullptr, "u != nullptr");
 
         buf->base = u->buffer.data();
         buf->len = static_cast<decltype(buf->len)>(u->buffer.size());
@@ -153,7 +156,7 @@ struct UdpRecvAwait : uv::AwaitOp<UdpRecvAwait> {
 
     static void on_read(uv_udp_t *handle, isize nread, const uv_buf_t *buf, const struct sockaddr *addr, u32 flags) {
         auto *u = static_cast<Udp::Self *>(handle->data);
-        LIGHTER_ASSERT(u != nullptr);
+        detail::check_assert(u != nullptr, "u != nullptr");
 
         // A UV_ECANCELED here is never our own cancel (that disarms the
         // waiter synchronously), so it is reported as an Error.
@@ -171,26 +174,25 @@ struct UdpRecvAwait : uv::AwaitOp<UdpRecvAwait> {
 
         Udp::RecvResult out{};
         if (nread > 0) {
-            LIGHTER_ASSERT(buf != nullptr && buf->base != nullptr);
-            out.data.assign(buf->base, buf->base + static_cast<usize>(nread));
+            detail::check_assert(buf != nullptr && buf->base != nullptr, "buf != nullptr && buf->base != nullptr");
+            out.data = loia::String(buf->base, static_cast<usize>(nread));
         }
         out.flags = to_udp_recv_flags(flags);
 
         if (addr != nullptr) {
             auto ep = endpoint_from_sockaddr(addr);
             if (ep) {
-                out.addr = std::move(ep->addr);
+                out.addr = loia::move(ep->addr);
                 out.port = ep->port;
             }
         }
 
-        u->recv.deliver(std::move(out));
+        u->recv.deliver(loia::move(out));
     }
 
-    bool await_ready() const noexcept { return false; }
+    inline bool await_ready() const noexcept { return false; }
 
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          SourceLocation loc = SourceLocation::current()) noexcept {
+    CoroutineHandle<> await_suspend(CoroutineHandle<promise_t> waiting, SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self) {
             return waiting;
         }
@@ -215,26 +217,26 @@ struct UdpRecvAwait : uv::AwaitOp<UdpRecvAwait> {
         if (self) {
             self->recv.disarm();
         }
-        return std::move(outcome);
+        return loia::move(outcome);
     }
 };
 
-struct UdpSendAwait : uv::AwaitOp<UdpSendAwait> {
+struct UdpSendAwait : detail::AwaitOp<UdpSendAwait> {
     using promise_t = Task<void, Error>::promise_type;
 
     // UDP socket self that owns send waiter and inflight flags.
     Udp::Self *self;
     // Owns outbound bytes until on_send() runs.
-    std::vector<char> storage;
+    loia::Vec<char> storage;
     // libuv send request; req.handle gives us the socket on completion.
     uv_udp_send_t req{};
     // Optional destination for unconnected sockets.
-    std::optional<sockaddr_storage> dest;
+    loia::Optional<sockaddr_storage> dest;
     // Completion status returned from await_resume().
     Error result;
 
-    UdpSendAwait(Udp::Self *u, std::span<const char> data, std::optional<sockaddr_storage> &&d)
-        : self(u), storage(data.begin(), data.end()), dest(std::move(d)) {}
+    UdpSendAwait(Udp::Self *u, loia::Span<const char> data, loia::Optional<sockaddr_storage> &&d)
+        : self(u), storage(data.begin(), data.end()), dest(loia::move(d)) {}
 
     static void on_cancel(IoOp *op) {
         auto *aw = static_cast<UdpSendAwait *>(op);
@@ -247,9 +249,9 @@ struct UdpSendAwait : uv::AwaitOp<UdpSendAwait> {
 
     static void on_send(uv_udp_send_t *req, i32 status) {
         auto *handle = static_cast<uv_udp_t *>(req->handle);
-        LIGHTER_ASSERT(handle != nullptr);
+        detail::check_assert(handle != nullptr, "handle != nullptr");
         auto *u = static_cast<Udp::Self *>(handle->data);
-        LIGHTER_ASSERT(u != nullptr);
+        detail::check_assert(u != nullptr, "u != nullptr");
 
         u->send_inflight = false;
 
@@ -260,13 +262,12 @@ struct UdpSendAwait : uv::AwaitOp<UdpSendAwait> {
 
         // The waiter stays armed until this callback (a send cannot be
         // cancelled), so there is never a result to keep for a later send.
-        u->send.try_deliver(std::move(ec));
+        u->send.try_deliver(loia::move(ec));
     }
 
-    bool await_ready() const noexcept { return false; }
+    inline bool await_ready() const noexcept { return false; }
 
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          SourceLocation loc = SourceLocation::current()) noexcept {
+    CoroutineHandle<> await_suspend(CoroutineHandle<promise_t> waiting, SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self) {
             result = Error::k_invalid_argument;
             return waiting;
@@ -288,7 +289,7 @@ struct UdpSendAwait : uv::AwaitOp<UdpSendAwait> {
 
         const sockaddr *addr = dest.has_value() ? reinterpret_cast<const sockaddr *>(&dest.value()) : nullptr;
 
-        if (auto err = uv::udp_send(req, self->handle, std::span<const uv_buf_t>{&buf, 1}, addr, on_send)) {
+        if (auto err = uv::udp_send(req, self->handle, loia::Span<const uv_buf_t>{&buf, 1}, addr, on_send)) {
             result = err;
             self->send.disarm();
             return waiting;
@@ -298,7 +299,7 @@ struct UdpSendAwait : uv::AwaitOp<UdpSendAwait> {
         return this->attach(waiting.promise(), loc);
     }
 
-    Error await_resume() noexcept {
+    inline Error await_resume() noexcept {
         if (self) {
             self->send.disarm();
         }
@@ -310,7 +311,7 @@ struct UdpSendAwait : uv::AwaitOp<UdpSendAwait> {
 
 Udp::Udp() noexcept = default;
 
-Udp::Udp(UniqueHandle<Self> self) noexcept : self(std::move(self)) {}
+Udp::Udp(UniqueHandle<Self> self) noexcept : self(loia::move(self)) {}
 
 Udp::~Udp() = default;
 
@@ -351,11 +352,11 @@ static Result<Udp::Endpoint> endpoint_from_sockaddr(const sockaddr *addr) {
 
 Result<Udp> Udp::create(EventLoop &loop) {
     auto self = make_udp_self();
-    if (auto err = uv::udp_init(loop, self->handle)) {
+    if (auto err = uv::udp_init(uv::from_native_loop(loop.native_handle()), self->handle)) {
         return outcome_error(err);
     }
 
-    return Udp(std::move(self));
+    return Udp(loia::move(self));
 }
 
 Result<Udp> Udp::create(CreateOptions options, EventLoop &loop) {
@@ -365,16 +366,16 @@ Result<Udp> Udp::create(CreateOptions options, EventLoop &loop) {
         return outcome_error(uv_flags.error());
     }
 
-    if (auto err = uv::udp_init_ex(loop, self->handle, uv_flags.value())) {
+    if (auto err = uv::udp_init_ex(uv::from_native_loop(loop.native_handle()), self->handle, uv_flags.value())) {
         return outcome_error(err);
     }
 
-    return Udp(std::move(self));
+    return Udp(loia::move(self));
 }
 
 Result<Udp> Udp::open(i32 fd, EventLoop &loop) {
     auto self = make_udp_self();
-    if (auto err = uv::udp_init(loop, self->handle)) {
+    if (auto err = uv::udp_init(uv::from_native_loop(loop.native_handle()), self->handle)) {
         return outcome_error(err);
     }
 
@@ -382,10 +383,10 @@ Result<Udp> Udp::open(i32 fd, EventLoop &loop) {
         return outcome_error(err);
     }
 
-    return Udp(std::move(self));
+    return Udp(loia::move(self));
 }
 
-Error Udp::bind(std::string_view host, i32 port, BindOptions options) {
+Error Udp::bind(loia::StrView host, i32 port, BindOptions options) {
     if (!self) {
         return Error::k_invalid_argument;
     }
@@ -408,7 +409,7 @@ Error Udp::bind(std::string_view host, i32 port, BindOptions options) {
     return {};
 }
 
-Error Udp::connect(std::string_view host, i32 port) {
+Error Udp::connect(loia::StrView host, i32 port) {
     if (!self) {
         return Error::k_invalid_argument;
     }
@@ -438,7 +439,7 @@ Error Udp::disconnect() {
     return {};
 }
 
-Task<void, Error> Udp::send(std::span<const char> data, std::string_view host, i32 port) {
+Task<void, Error> Udp::send(loia::Span<const char> data, loia::StrView host, i32 port) {
     if (!self) {
         co_await fail(Error::k_invalid_argument);
     }
@@ -448,22 +449,22 @@ Task<void, Error> Udp::send(std::span<const char> data, std::string_view host, i
         co_await fail(resolved.error());
     }
 
-    if (auto err = co_await UdpSendAwait{self.get(), data, std::optional<sockaddr_storage>(resolved->storage)}) {
-        co_await fail(std::move(err));
+    if (auto err = co_await UdpSendAwait{self.get(), data, loia::Optional<sockaddr_storage>(resolved->storage)}) {
+        co_await fail(loia::move(err));
     }
 }
 
-Task<void, Error> Udp::send(std::span<const char> data) {
+Task<void, Error> Udp::send(loia::Span<const char> data) {
     if (!self) {
         co_await fail(Error::k_invalid_argument);
     }
 
-    if (auto err = co_await UdpSendAwait{self.get(), data, std::nullopt}) {
-        co_await fail(std::move(err));
+    if (auto err = co_await UdpSendAwait{self.get(), data, loia::nullopt}) {
+        co_await fail(loia::move(err));
     }
 }
 
-Error Udp::try_send(std::span<const char> data, std::string_view host, i32 port) {
+Error Udp::try_send(loia::Span<const char> data, loia::StrView host, i32 port) {
     if (!self) {
         return Error::k_invalid_argument;
     }
@@ -479,7 +480,7 @@ Error Udp::try_send(std::span<const char> data, std::string_view host, i32 port)
 
     uv_buf_t buf = uv::buf_init(const_cast<char *>(data.data()), static_cast<u32>(data.size()));
     if (auto sent =
-            uv::udp_try_send(self->handle, std::span<const uv_buf_t>{&buf, 1}, reinterpret_cast<const sockaddr *>(&resolved->storage));
+            uv::udp_try_send(self->handle, loia::Span<const uv_buf_t>{&buf, 1}, reinterpret_cast<const sockaddr *>(&resolved->storage));
         !sent) {
         return sent.error();
     }
@@ -487,7 +488,7 @@ Error Udp::try_send(std::span<const char> data, std::string_view host, i32 port)
     return {};
 }
 
-Error Udp::try_send(std::span<const char> data) {
+Error Udp::try_send(loia::Span<const char> data) {
     if (!self) {
         return Error::k_invalid_argument;
     }
@@ -497,7 +498,7 @@ Error Udp::try_send(std::span<const char> data) {
     }
 
     uv_buf_t buf = uv::buf_init(const_cast<char *>(data.data()), static_cast<u32>(data.size()));
-    if (auto sent = uv::udp_try_send(self->handle, std::span<const uv_buf_t>{&buf, 1}, nullptr); !sent) {
+    if (auto sent = uv::udp_try_send(self->handle, loia::Span<const uv_buf_t>{&buf, 1}, nullptr); !sent) {
         return sent.error();
     }
 
@@ -561,13 +562,13 @@ Result<Udp::Endpoint> Udp::getpeername() const {
     return endpoint_from_sockaddr(reinterpret_cast<sockaddr *>(&storage));
 }
 
-Error Udp::set_membership(std::string_view multicast_addr, std::string_view interface_addr, Membership m) {
+Error Udp::set_membership(loia::StrView multicast_addr, loia::StrView interface_addr, Membership m) {
     if (!self) {
         return Error::k_invalid_argument;
     }
 
-    std::string multicast_storage(multicast_addr);
-    std::string interface_storage(interface_addr);
+    loia::String multicast_storage(multicast_addr);
+    loia::String interface_storage(interface_addr);
     if (auto err = uv::udp_set_membership(self->handle, multicast_storage.c_str(), interface_storage.c_str(),
                                           m == Membership::JOIN ? UV_JOIN_GROUP : UV_LEAVE_GROUP)) {
         return err;
@@ -576,15 +577,14 @@ Error Udp::set_membership(std::string_view multicast_addr, std::string_view inte
     return {};
 }
 
-Error Udp::set_source_membership(std::string_view multicast_addr, std::string_view interface_addr, std::string_view source_addr,
-                                 Membership m) {
+Error Udp::set_source_membership(loia::StrView multicast_addr, loia::StrView interface_addr, loia::StrView source_addr, Membership m) {
     if (!self) {
         return Error::k_invalid_argument;
     }
 
-    std::string multicast_storage(multicast_addr);
-    std::string interface_storage(interface_addr);
-    std::string source_storage(source_addr);
+    loia::String multicast_storage(multicast_addr);
+    loia::String interface_storage(interface_addr);
+    loia::String source_storage(source_addr);
     if (auto err = uv::udp_set_source_membership(self->handle, multicast_storage.c_str(), interface_storage.c_str(), source_storage.c_str(),
                                                  m == Membership::JOIN ? UV_JOIN_GROUP : UV_LEAVE_GROUP)) {
         return err;
@@ -617,12 +617,12 @@ Error Udp::set_multicast_ttl(i32 ttl) {
     return {};
 }
 
-Error Udp::set_multicast_interface(std::string_view interface_addr) {
+Error Udp::set_multicast_interface(loia::StrView interface_addr) {
     if (!self) {
         return Error::k_invalid_argument;
     }
 
-    std::string interface_storage(interface_addr);
+    loia::String interface_storage(interface_addr);
     if (auto err = uv::udp_set_multicast_interface(self->handle, interface_storage.c_str())) {
         return err;
     }

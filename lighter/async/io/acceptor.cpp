@@ -1,12 +1,17 @@
-#include "stream.h"
+module;
 
-#include <type_traits>
-#include <utility>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#endif
+#include <uv.h>
 
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
-#include <lighter/async/io/awaiter.h>
-#include <lighter/async/io/loop.h>
+module lighter.async;
+
+import :native;
+import lighter.internal.uv;
+import loia.core;
+import loia.text;
 
 namespace lighter {
 
@@ -55,8 +60,8 @@ Result<u32> to_uv_tcp_bind_flags(const Tcp::Options &opts) {
 }
 
 template <typename Stream>
-struct AcceptAwait : uv::AwaitOp<AcceptAwait<Stream>> {
-    using await_base = uv::AwaitOp<AcceptAwait<Stream>>;
+struct AcceptAwait : detail::AwaitOp<AcceptAwait<Stream>> {
+    using await_base = detail::AwaitOp<AcceptAwait<Stream>>;
     using promise_t = Task<Stream, Error>::promise_type;
     using self_t = typename Acceptor<Stream>::Self;
 
@@ -75,10 +80,9 @@ struct AcceptAwait : uv::AwaitOp<AcceptAwait<Stream>> {
         });
     }
 
-    bool await_ready() const noexcept { return false; }
+    inline bool await_ready() const noexcept { return false; }
 
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          SourceLocation loc = SourceLocation::current()) noexcept {
+    CoroutineHandle<> await_suspend(CoroutineHandle<promise_t> waiting, SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self) {
             return waiting;
         }
@@ -90,7 +94,7 @@ struct AcceptAwait : uv::AwaitOp<AcceptAwait<Stream>> {
         if (self) {
             self->disarm();
         }
-        return std::move(outcome);
+        return loia::move(outcome);
     }
 };
 
@@ -98,9 +102,9 @@ template <typename Stream>
 void on_connection(uv_stream_t *server, i32 status) {
     using self_t = typename Acceptor<Stream>::Self;
 
-    LIGHTER_ASSERT(server != nullptr);
+    detail::check_assert(server != nullptr, "server != nullptr");
     auto *listener = static_cast<self_t *>(server->data);
-    LIGHTER_ASSERT(listener != nullptr);
+    detail::check_assert(listener != nullptr, "listener != nullptr");
 
     if (auto err = uv::status_to_error(status)) {
         listener->deliver(err);
@@ -109,9 +113,9 @@ void on_connection(uv_stream_t *server, i32 status) {
 
     auto self = Stream::Self::make();
     Error err{};
-    if constexpr (std::is_same_v<Stream, Pipe>) {
+    if constexpr (loia::SameAs<Stream, Pipe>) {
         err = uv::pipe_init(*server->loop, self->pipe, listener->pipe_ipc);
-    } else if constexpr (std::is_same_v<Stream, Tcp>) {
+    } else if constexpr (loia::SameAs<Stream, Tcp>) {
         err = uv::tcp_init(*server->loop, self->tcp);
     } else {
         static_assert(always_false_v<Stream>, "unsupported accept Stream type");
@@ -124,13 +128,13 @@ void on_connection(uv_stream_t *server, i32 status) {
     if (err) {
         listener->deliver(err);
     } else {
-        listener->deliver(Stream(std::move(self)));
+        listener->deliver(Stream(loia::move(self)));
     }
 }
 
 template <typename Stream>
-struct ConnectAwait : uv::AwaitOp<ConnectAwait<Stream>> {
-    using await_base = uv::AwaitOp<ConnectAwait<Stream>>;
+struct ConnectAwait : detail::AwaitOp<ConnectAwait<Stream>> {
+    using await_base = detail::AwaitOp<ConnectAwait<Stream>>;
     using promise_t = Task<Stream, Error>::promise_type;
     using self_ptr = Stream::Self::pointer;
 
@@ -139,7 +143,7 @@ struct ConnectAwait : uv::AwaitOp<ConnectAwait<Stream>> {
     // libuv connect request; req.data points back to this Awaiter.
     uv_connect_t req{};
     // Pipe name kept alive for uv_pipe_connect2().
-    std::string name;
+    loia::String name;
     // Pipe connect flags.
     u32 flags = 0;
     // Resolved peer address for uv_tcp_connect().
@@ -149,8 +153,8 @@ struct ConnectAwait : uv::AwaitOp<ConnectAwait<Stream>> {
     // Constructor-level validation flag.
     bool ready = true;
 
-    ConnectAwait(self_ptr self, std::string_view name, Pipe::Options opts) : self(std::move(self)), name(name) {
-        if constexpr (std::is_same_v<Stream, Pipe>) {
+    ConnectAwait(self_ptr self, loia::StrView name, Pipe::Options opts) : self(loia::move(self)), name(name) {
+        if constexpr (loia::SameAs<Stream, Pipe>) {
             if (this->name.empty()) {
                 ready = false;
                 outcome = outcome_error(Error::k_invalid_argument);
@@ -169,8 +173,8 @@ struct ConnectAwait : uv::AwaitOp<ConnectAwait<Stream>> {
         }
     }
 
-    ConnectAwait(self_ptr self, std::string_view host, i32 port) : self(std::move(self)) {
-        if constexpr (std::is_same_v<Stream, Tcp>) {
+    ConnectAwait(self_ptr self, loia::StrView host, i32 port) : self(loia::move(self)) {
+        if constexpr (loia::SameAs<Stream, Tcp>) {
             auto resolved = uv::resolve_addr(host, port);
             if (!resolved) {
                 ready = false;
@@ -193,17 +197,17 @@ struct ConnectAwait : uv::AwaitOp<ConnectAwait<Stream>> {
 
     static void on_connect(uv_connect_t *req, i32 status) {
         auto *aw = static_cast<ConnectAwait *>(req->data);
-        LIGHTER_ASSERT(aw != nullptr);
+        detail::check_assert(aw != nullptr, "aw != nullptr");
 
         aw->mark_cancelled_if(status);
 
         if (auto err = uv::status_to_error(status)) {
             aw->outcome = outcome_error(err);
         } else if (aw->self) {
-            if constexpr (std::is_same_v<Stream, Pipe>) {
-                aw->outcome = Pipe(std::move(aw->self));
-            } else if constexpr (std::is_same_v<Stream, Tcp>) {
-                aw->outcome = Tcp(std::move(aw->self));
+            if constexpr (loia::SameAs<Stream, Pipe>) {
+                aw->outcome = Pipe(loia::move(aw->self));
+            } else if constexpr (loia::SameAs<Stream, Tcp>) {
+                aw->outcome = Tcp(loia::move(aw->self));
             } else {
                 static_assert(always_false_v<Stream>, "unsupported connect Stream type");
             }
@@ -214,10 +218,9 @@ struct ConnectAwait : uv::AwaitOp<ConnectAwait<Stream>> {
         aw->complete();
     }
 
-    bool await_ready() const noexcept { return false; }
+    inline bool await_ready() const noexcept { return false; }
 
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          SourceLocation loc = SourceLocation::current()) noexcept {
+    CoroutineHandle<> await_suspend(CoroutineHandle<promise_t> waiting, SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self || !ready) {
             return waiting;
         }
@@ -225,9 +228,9 @@ struct ConnectAwait : uv::AwaitOp<ConnectAwait<Stream>> {
         req.data = this;
 
         Error err{};
-        if constexpr (std::is_same_v<Stream, Pipe>) {
+        if constexpr (loia::SameAs<Stream, Pipe>) {
             err = uv::pipe_connect2(req, self->pipe, name.c_str(), name.size(), flags, on_connect);
-        } else if constexpr (std::is_same_v<Stream, Tcp>) {
+        } else if constexpr (loia::SameAs<Stream, Tcp>) {
             err = uv::tcp_connect(req, self->tcp, reinterpret_cast<const sockaddr *>(&addr), on_connect);
         } else {
             static_assert(always_false_v<Stream>, "unsupported connect Stream type");
@@ -241,7 +244,7 @@ struct ConnectAwait : uv::AwaitOp<ConnectAwait<Stream>> {
         return this->attach(waiting.promise(), loc);
     }
 
-    Result<Stream> await_resume() noexcept { return std::move(outcome); }
+    Result<Stream> await_resume() noexcept { return loia::move(outcome); }
 };
 
 } // namespace
@@ -292,7 +295,7 @@ Error Acceptor<Stream>::stop() {
 }
 
 template <typename Stream>
-Acceptor<Stream>::Acceptor(UniqueHandle<Self> self) noexcept : self(std::move(self)) {}
+Acceptor<Stream>::Acceptor(UniqueHandle<Self> self) noexcept : self(loia::move(self)) {}
 
 template struct Acceptor<Pipe>;
 template struct Acceptor<Tcp>;
@@ -308,12 +311,12 @@ Result<Pipe> Pipe::open(i32 fd, Pipe::Options opts, EventLoop &loop) {
         return outcome_error(err);
     }
 
-    return std::move(*pipe_res);
+    return loia::move(*pipe_res);
 }
 
-Result<Pipe::Acceptor> Pipe::listen(std::string_view name, Pipe::Options opts, EventLoop &loop) {
+Result<Pipe::Acceptor> Pipe::listen(loia::StrView name, Pipe::Options opts, EventLoop &loop) {
     auto self = Pipe::Acceptor::Self::make();
-    if (auto err = uv::pipe_init(loop, self->pipe, opts.ipc ? 1 : 0)) {
+    if (auto err = uv::pipe_init(uv::from_native_loop(loop.native_handle()), self->pipe, opts.ipc ? 1 : 0)) {
         return outcome_error(err);
     }
 
@@ -338,34 +341,34 @@ Result<Pipe::Acceptor> Pipe::listen(std::string_view name, Pipe::Options opts, E
         return outcome_error(err);
     }
 
-    return Pipe::Acceptor(std::move(self));
+    return Pipe::Acceptor(loia::move(self));
 }
 
-Pipe::Pipe(UniqueHandle<Self> self) noexcept : Stream(std::move(self)) {}
+Pipe::Pipe(UniqueHandle<Self> self) noexcept : Stream(loia::move(self)) {}
 
 Result<Pipe> Pipe::create(Pipe::Options opts, EventLoop &loop) {
     auto self = Self::make();
-    if (auto err = uv::pipe_init(loop, self->pipe, opts.ipc ? 1 : 0)) {
+    if (auto err = uv::pipe_init(uv::from_native_loop(loop.native_handle()), self->pipe, opts.ipc ? 1 : 0)) {
         return outcome_error(err);
     }
 
-    return Pipe(std::move(self));
+    return Pipe(loia::move(self));
 }
 
-Task<Pipe, Error> Pipe::connect(std::string_view name, Pipe::Options opts, EventLoop &loop) {
+Task<Pipe, Error> Pipe::connect(loia::StrView name, Pipe::Options opts, EventLoop &loop) {
     auto self = Self::make();
-    if (auto err = uv::pipe_init(loop, self->pipe, opts.ipc ? 1 : 0)) {
+    if (auto err = uv::pipe_init(uv::from_native_loop(loop.native_handle()), self->pipe, opts.ipc ? 1 : 0)) {
         co_await fail(err);
     }
 
-    co_return co_await ConnectAwait<Pipe>{std::move(self), name, opts};
+    co_return co_await ConnectAwait<Pipe>{loia::move(self), name, opts};
 }
 
-Tcp::Tcp(UniqueHandle<Self> self) noexcept : Stream(std::move(self)) {}
+Tcp::Tcp(UniqueHandle<Self> self) noexcept : Stream(loia::move(self)) {}
 
 Result<Tcp> Tcp::open(i32 fd, EventLoop &loop) {
     auto self = Self::make();
-    if (auto err = uv::tcp_init(loop, self->tcp)) {
+    if (auto err = uv::tcp_init(uv::from_native_loop(loop.native_handle()), self->tcp)) {
         return outcome_error(err);
     }
 
@@ -373,16 +376,16 @@ Result<Tcp> Tcp::open(i32 fd, EventLoop &loop) {
         return outcome_error(err);
     }
 
-    return Tcp(std::move(self));
+    return Tcp(loia::move(self));
 }
 
-Task<Tcp, Error> Tcp::connect(std::string_view host, i32 port, EventLoop &loop) {
+Task<Tcp, Error> Tcp::connect(loia::StrView host, i32 port, EventLoop &loop) {
     auto self = Self::make();
-    if (auto err = uv::tcp_init(loop, self->tcp)) {
+    if (auto err = uv::tcp_init(uv::from_native_loop(loop.native_handle()), self->tcp)) {
         co_await fail(err);
     }
 
-    co_return co_await ConnectAwait<Tcp>{std::move(self), host, port};
+    co_return co_await ConnectAwait<Tcp>{loia::move(self), host, port};
 }
 
 Error Tcp::set_nodelay(bool enabled) {
@@ -393,9 +396,9 @@ Error Tcp::set_nodelay(bool enabled) {
     return uv::tcp_nodelay(self->tcp, enabled);
 }
 
-Result<Tcp::Acceptor> Tcp::listen(std::string_view host, i32 port, Tcp::Options opts, EventLoop &loop) {
+Result<Tcp::Acceptor> Tcp::listen(loia::StrView host, i32 port, Tcp::Options opts, EventLoop &loop) {
     auto self = Tcp::Acceptor::Self::make();
-    if (auto err = uv::tcp_init(loop, self->tcp)) {
+    if (auto err = uv::tcp_init(uv::from_native_loop(loop.native_handle()), self->tcp)) {
         return outcome_error(err);
     }
 
@@ -422,7 +425,7 @@ Result<Tcp::Acceptor> Tcp::listen(std::string_view host, i32 port, Tcp::Options 
         return outcome_error(err);
     }
 
-    return Tcp::Acceptor(std::move(self));
+    return Tcp::Acceptor(loia::move(self));
 }
 
 Result<i32> Tcp::local_port(Tcp::Acceptor &acc) {

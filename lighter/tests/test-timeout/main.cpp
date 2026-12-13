@@ -1,15 +1,9 @@
-#include <chrono>
-#include <string>
-#include <utility>
-
-#include <lighter/async/async.h>
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
+import lighter.async;
+import loia.core;
 
 namespace {
 
 using namespace lighter;
-using namespace std::chrono_literals;
 
 /// Finishes well inside any budget used below.
 Task<i32, Error> quick(i32 value) {
@@ -37,20 +31,20 @@ Task<i32, Error> fails_fast() {
 
 /// The wrapped Task beats the budget: its value is forwarded untouched.
 Task<void, Error> value_wins(bool &ok) {
-    auto result = co_await with_timeout(quick(42), 1s);
+    auto result = co_await with_timeout(quick(42), loia::Duration::s(1));
     ok = result.has_value() && *result == 42;
 }
 
 /// The budget expires first: the result is a timeout Error and the wrapped Task
 /// must have been cancelled rather than left running.
 Task<void, Error> timeout_wins(bool &ok, bool &inner_finished) {
-    auto result = co_await with_timeout(slow(inner_finished), 10ms);
+    auto result = co_await with_timeout(slow(inner_finished), loia::Duration::ms(10));
     ok = result.has_error() && result.error() == Error::k_connection_timed_out;
 }
 
 /// A structured Error outranks the timeout and is forwarded as-is.
 Task<void, Error> error_beats_timeout(bool &ok) {
-    auto result = co_await with_timeout(fails_fast(), 1s);
+    auto result = co_await with_timeout(fails_fast(), loia::Duration::s(1));
     ok = result.has_error() && result.error() == Error::k_permission_denied;
 }
 
@@ -71,8 +65,8 @@ Task<void, Error> outer_cancel_wins(bool &ok) {
         source.cancel();
     };
 
-    auto guarded = with_token(with_timeout(workload(), 5s), source.token());
-    auto result = co_await WhenAll(std::move(guarded), canceller(source));
+    auto guarded = with_token(with_timeout(workload(), loia::Duration::s(5)), source.token());
+    auto result = co_await WhenAll(loia::move(guarded), canceller(source));
 
     ok = result.is_cancelled();
 }
@@ -80,14 +74,14 @@ Task<void, Error> outer_cancel_wins(bool &ok) {
 /// A zero budget times out work once it suspends.
 Task<void, Error> zero_budget(bool &ok) {
     bool inner_finished = false;
-    auto result = co_await with_timeout(slow(inner_finished), 0ms);
+    auto result = co_await with_timeout(slow(inner_finished), loia::Duration::ms(0));
     ok = result.has_error() && result.error() == Error::k_connection_timed_out;
 }
 
 /// A zero-delay libuv Timer cannot fire until the next loop iteration, so work
 /// that completes in its initial turn wins.
 Task<void, Error> zero_budget_allows_immediate(bool &ok) {
-    auto result = co_await with_timeout(immediate(23), 0ms);
+    auto result = co_await with_timeout(immediate(23), loia::Duration::ms(0));
     ok = result.has_value() && *result == 23;
 }
 
@@ -99,21 +93,21 @@ Task<void, Error> zero_budget_allows_immediate(bool &ok) {
 /// cast to a huge u64 and wait effectively forever.
 Task<void, Error> negative_budget(bool &ok) {
     bool inner_finished = false;
-    auto result = co_await with_timeout(slow(inner_finished), -5s);
+    auto result = co_await with_timeout(slow(inner_finished), -loia::Duration::s(5));
     ok = result.has_error() && result.error() == Error::k_connection_timed_out;
 }
 
 /// A void-valued Task round-trips through with_timeout().
 Task<void, Error> void_value(bool &ok) {
     auto body = []() -> Task<void, Error> { co_await yield(); };
-    auto result = co_await with_timeout(body(), 1s);
+    auto result = co_await with_timeout(body(), loia::Duration::s(1));
     ok = result.has_value();
 }
 
 /// A steady-clock deadline subtraction keeps its native duration type.
 Task<void, Error> native_clock_duration(bool &ok) {
-    const auto deadline = std::chrono::steady_clock::now() + 1s;
-    auto result = co_await with_timeout(quick(17), deadline - std::chrono::steady_clock::now());
+    const auto deadline = loia::SteadyClock::now() + loia::Duration::s(1);
+    auto result = co_await with_timeout(quick(17), deadline - loia::SteadyClock::now());
     ok = result.has_value() && *result == 17;
 }
 

@@ -16,16 +16,19 @@ separate library, [lilac](https://github.com/Locietta/lilac).
 
 ## Using it from another project
 
-The public `@lighter//:async` target contains the coroutine runtime, libuv I/O,
-UTF-8 and filesystem helpers. `@lighter//:http` adds the libcurl client,
-streaming and SSE. `@lighter//:coroutine` provides the `lighter.coroutine` C++23 module bridge.
+The public C++23 module targets are `@lighter//:core` (`lighter.core` — error,
+outcome, cancellation, ring buffer, UTF-8, panic), `@lighter//:async`
+(`lighter.async` — coroutine runtime, structured concurrency, libuv I/O), and
+`@lighter//:http` (`lighter.http` — libcurl async HTTP client, streaming, SSE).
+All public module interfaces compile strictly with `-nostdinc -nostdinc++` on
+top of Loia (`loia.coroutine` and `loia::SourceLocation`).
 
 To try a local checkout, add these dependencies to the consuming project's
 `MODULE.bazel` and adjust the relative path.
 
 ```starlark
-bazel_dep(name = "xclang", version = "23.1.6.1", dev_dependency = True)
-bazel_dep(name = "loia", version = "0.21.0")
+bazel_dep(name = "xclang", version = "23.1.7.1", dev_dependency = True)
+bazel_dep(name = "loia", version = "0.22.0")
 bazel_dep(name = "lighter")
 local_path_override(module_name = "lighter", path = "../lighter")
 ```

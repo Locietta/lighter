@@ -1,11 +1,6 @@
-#include "node.h"
+module lighter.async;
 
-#include <utility>
-
-#include <lighter/utils/panic.h>
-#include <lighter/async/io/loop.h>
-#include <lighter/async/runtime/sync.h>
-#include <lighter/async/runtime/traits.h>
+import loia.core;
 
 namespace lighter {
 
@@ -15,13 +10,13 @@ namespace {
 /// and nobody holds the Task object to call result(). That is fatal rather than
 /// silently dropped.
 [[noreturn]] void panic_unobserved_failure(const TaskFrame &frame) noexcept {
-    lighter::panic("a detached Task failed and nothing observed it: it returned an Error", frame.location);
+    lighter::panic("a detached Task failed and nothing observed it: it returned an Error", frame.source_location());
 }
 
 } // namespace
 
 void AsyncNode::resume_and_drain(std::coroutine_handle<> handle) {
-    LIGHTER_ASSERT(handle != nullptr);
+    detail::check_assert(static_cast<bool>(handle), "AsyncNode::resume_and_drain requires non-null handle");
 
     static thread_local bool draining = false;
 
@@ -58,7 +53,8 @@ std::coroutine_handle<> AggregateOp::settle_if_idle() noexcept {
 ///      intercepting, propagated upward via finalize otherwise;
 ///   3. success.
 std::coroutine_handle<> AggregateOp::settle() noexcept {
-    LIGHTER_ASSERT(pending == 0 && parent != nullptr && !settled && parent->is_task_frame());
+    detail::check_assert(pending == 0 && parent != nullptr && !settled && parent->is_task_frame(),
+                         "AggregateOp::settle precondition violated");
 
     settled = true;
 
@@ -122,7 +118,7 @@ void AsyncNode::cancel() {
             }
             auto *p = self->parent;
             self->parent = nullptr;
-            LIGHTER_ASSERT(p != nullptr);
+            detail::check_assert(p != nullptr, "WaitNode::cancel requires non-null parent");
             auto next = p->on_child_complete(*self);
             AsyncNode::resume_and_drain(next);
             break;
@@ -149,7 +145,7 @@ void AsyncNode::cancel() {
 
         case NodeKind::SYSTEM_IO: {
             auto *self = static_cast<IoOp *>(this);
-            LIGHTER_ASSERT(self->action != nullptr);
+            detail::check_assert(self->action != nullptr, "IoOp::cancel requires non-null cancel action");
             self->action(self);
             break;
         }
@@ -192,7 +188,7 @@ void AsyncNode::resume() {
 /// Called by libuv callbacks when an I/O operation completes.
 /// Preserves CANCELLED state if already set, then notifies the parent.
 void IoOp::complete() noexcept {
-    LIGHTER_ASSERT(parent != nullptr);
+    detail::check_assert(parent != nullptr, "IoOp::complete requires non-null parent");
 
     if (state != CANCELLED) {
         state = FINISHED;
@@ -209,7 +205,7 @@ void IoOp::complete() noexcept {
 /// is resumed while the parent's await_suspend is still on the stack; the
 /// compiler performs the transfer after it returns.
 std::coroutine_handle<> AsyncNode::attach_cancelled(TaskFrame &parent) {
-    LIGHTER_ASSERT(parent.is_cancelled());
+    detail::check_assert(parent.is_cancelled(), "AsyncNode::attach_cancelled requires cancelled parent");
 
     switch (kind) {
         case NodeKind::TASK:
@@ -249,7 +245,7 @@ std::coroutine_handle<> AsyncNode::attach_cancelled(TaskFrame &parent) {
         }
     }
 
-    std::abort();
+    lighter::panic("AsyncNode::attach_cancelled: unreachable NodeKind");
 }
 
 /// attach() for a Task the caller resumes immediately with the returned
@@ -276,7 +272,7 @@ std::coroutine_handle<> AsyncNode::start(AsyncNode &parent_node, SourceLocation 
 /// For transient nodes (WaitNode, IoOp), records the parent
 /// and returns noop_coroutine (resumed later by Event/complete).
 std::coroutine_handle<> AsyncNode::attach(AsyncNode &parent_node, SourceLocation loc) {
-    this->location = loc;
+    this->set_location(loc);
 
     if (parent_node.is_task_frame() && parent_node.state == CANCELLED) {
         return attach_cancelled(static_cast<TaskFrame &>(parent_node));
@@ -310,7 +306,7 @@ std::coroutine_handle<> AsyncNode::attach(AsyncNode &parent_node, SourceLocation
         }
     }
 
-    std::abort();
+    lighter::panic("AsyncNode::attach: unreachable NodeKind");
 }
 
 /// Called when a Task reaches final_suspend (FINISHED, CANCELLED, or FAILED).
@@ -346,7 +342,7 @@ std::coroutine_handle<> AsyncNode::finalize() {
         case NodeKind::SYSTEM_IO: break;
     }
 
-    std::abort();
+    lighter::panic("AsyncNode::finalize: unreachable NodeKind");
 }
 
 /// Dispatches a child's completion to its parent node.
@@ -358,7 +354,7 @@ std::coroutine_handle<> AsyncNode::finalize() {
 ///   first deciding Event, counts the child off, and settles once every
 ///   child has completed (structured completion).
 std::coroutine_handle<> AsyncNode::on_child_complete(AsyncNode &child) {
-    LIGHTER_ASSERT(&child != this);
+    detail::check_assert(&child != this, "AsyncNode::on_child_complete self-cycle");
 
     switch (kind) {
         case NodeKind::TASK: {
@@ -388,8 +384,8 @@ std::coroutine_handle<> AsyncNode::on_child_complete(AsyncNode &child) {
         case NodeKind::WHEN_ALL:
         case NodeKind::WHEN_ANY: {
             auto self = static_cast<AggregateOp *>(this);
-            LIGHTER_ASSERT(!self->settled);
-            LIGHTER_ASSERT(self->pending > 0);
+            detail::check_assert(!self->settled, "AggregateOp already settled");
+            detail::check_assert(self->pending > 0, "AggregateOp pending count underflow");
 
             const bool intercepts = self->policy & INTERCEPT_CANCEL;
             // A cancelled child is a Cancellation Event unless the child
@@ -426,8 +422,8 @@ std::coroutine_handle<> AsyncNode::on_child_complete(AsyncNode &child) {
 
         case NodeKind::TASK_GROUP: {
             auto *self = static_cast<AggregateOp *>(this);
-            LIGHTER_ASSERT(!self->settled);
-            LIGHTER_ASSERT(self->pending > 0);
+            detail::check_assert(!self->settled, "TaskGroup already settled");
+            detail::check_assert(self->pending > 0, "TaskGroup pending count underflow");
 
             if (child.state == FAILED) {
                 // A failed child aborts the group, and its Error must survive
@@ -455,7 +451,7 @@ std::coroutine_handle<> AsyncNode::on_child_complete(AsyncNode &child) {
             // own final suspension is the same pattern finalize() uses for
             // root tasks.
             if (child.state != FAILED) {
-                LIGHTER_ASSERT(child.kind == NodeKind::TASK);
+                detail::check_assert(child.kind == NodeKind::TASK, "TaskGroup child must be a TASK");
                 self->children[self->find_child_index(child)] = nullptr;
                 self->reclaimed += 1;
                 auto handle = static_cast<TaskFrame &>(child).handle();
@@ -470,7 +466,7 @@ std::coroutine_handle<> AsyncNode::on_child_complete(AsyncNode &child) {
         case NodeKind::EVENT_WAITER:
         case NodeKind::SYSTEM_IO:
         default: {
-            std::abort();
+            lighter::panic("AsyncNode::on_child_complete: unreachable NodeKind");
         }
     }
 }

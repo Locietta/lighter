@@ -1,23 +1,14 @@
-#include <array>
-#include <span>
-#include <cstdio>
-#include <string>
-#include <string_view>
-#include <tuple>
-#include <utility>
-
-#include <lighter/async/async.h>
-#include <lighter/http/http.h>
-#include <lighter/http/text.h>
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
+import lighter.http;
+import loia.core;
+import loia.text;
+import loia.sys;
 
 namespace {
 
 using namespace lighter;
 
-Task<> write_all(Tcp &connection, std::string_view text) {
-    auto written = co_await connection.write(std::span(text.data(), text.size()));
+Task<> write_all(Tcp &connection, loia::StrView text) {
+    auto written = co_await connection.write(loia::Span<const char>(text.data(), text.size()));
     lighter::check(static_cast<bool>(written), "test server failed to write");
 }
 
@@ -25,7 +16,7 @@ Task<> accept_one(Tcp::Acceptor &listener, Tcp &out) {
     auto accepted = co_await listener.accept();
     lighter::check(static_cast<bool>(accepted), "test server failed to accept");
     listener = {};
-    out = std::move(*accepted);
+    out = loia::move(*accepted);
     auto request = co_await out.read();
     lighter::check(static_cast<bool>(request), "test server failed to read the request");
 }
@@ -61,18 +52,18 @@ Task<> serve_torn_utf8(Tcp::Acceptor listener, TornUtf8Barriers &barriers) {
 
 Task<> consume_torn_utf8(i32 port, TornUtf8Barriers &barriers) {
     http::Client client;
-    auto stream_result = co_await client.on().get("http://127.0.0.1:" + std::to_string(port) + "/text").stream();
-    lighter::check(static_cast<bool>(stream_result), stream_result ? std::string() : stream_result.error().message());
+    auto stream_result = co_await client.on().get(loia::format("http://127.0.0.1:{}/text", port)).stream();
+    lighter::check(static_cast<bool>(stream_result), stream_result ? loia::String{} : stream_result.error().message());
 
-    http::TextStream text(std::move(*stream_result));
+    http::TextStream text(loia::move(*stream_result));
     lighter::check(text.http_response().status == 200, "status mismatch");
 
-    std::string assembled;
+    loia::String assembled;
     usize piece_index = 0;
-    constexpr std::array expected_pieces{"ok ", "\xE4\xB8\xAD", "\xE6\x96\x87 ", "\xF0\x9F\x98\x80 end"};
+    constexpr loia::Array<loia::StrView, 4> expected_pieces = {{"ok ", "\xE4\xB8\xAD", "\xE6\x96\x87 ", "\xF0\x9F\x98\x80 end"}};
     while (true) {
         auto piece = co_await text.next();
-        lighter::check(static_cast<bool>(piece), piece ? std::string() : piece.error().message());
+        lighter::check(static_cast<bool>(piece), piece ? loia::String{} : piece.error().message());
         if (piece->empty()) {
             break;
         }
@@ -105,14 +96,14 @@ Task<> serve_truncated_utf8(Tcp::Acceptor listener) {
 
 Task<> consume_truncated_utf8(i32 port) {
     http::Client client;
-    auto stream_result = co_await client.on().get("http://127.0.0.1:" + std::to_string(port) + "/text").stream();
-    lighter::check(static_cast<bool>(stream_result), stream_result ? std::string() : stream_result.error().message());
+    auto stream_result = co_await client.on().get(loia::format("http://127.0.0.1:{}/text", port)).stream();
+    lighter::check(static_cast<bool>(stream_result), stream_result ? loia::String{} : stream_result.error().message());
 
-    http::TextStream text(std::move(*stream_result));
-    std::string assembled;
+    http::TextStream text(loia::move(*stream_result));
+    loia::String assembled;
     while (true) {
         auto piece = co_await text.next();
-        lighter::check(static_cast<bool>(piece), piece ? std::string() : piece.error().message());
+        lighter::check(static_cast<bool>(piece), piece ? loia::String{} : piece.error().message());
         if (piece->empty()) {
             break;
         }
@@ -133,40 +124,39 @@ i32 listen_port(Tcp::Acceptor &listener) {
 Tcp::Acceptor make_listener(EventLoop &loop) {
     auto listener = Tcp::listen("127.0.0.1", 0, {}, loop);
     lighter::check(static_cast<bool>(listener), "failed to create test listener");
-    return std::move(*listener);
+    return loia::move(*listener);
 }
 
 } // namespace
 
 int main() {
-    std::setvbuf(stdout, nullptr, _IONBF, 0);
     EventLoop loop;
 
-    std::printf("scenario 1\n");
+    loia::println("scenario 1");
     {
         auto listener = make_listener(loop);
         auto port = listen_port(listener);
         TornUtf8Barriers barriers;
-        auto server = serve_torn_utf8(std::move(listener), barriers);
+        auto server = serve_torn_utf8(loia::move(listener), barriers);
         auto client = consume_torn_utf8(port, barriers);
         loop.schedule(server);
         loop.schedule(client);
         loop.run();
-        std::ignore = server.value();
-        std::ignore = client.value();
+        loia::ignore = server.value();
+        loia::ignore = client.value();
     }
 
-    std::printf("scenario 2\n");
+    loia::println("scenario 2");
     {
         auto listener = make_listener(loop);
         auto port = listen_port(listener);
-        auto server = serve_truncated_utf8(std::move(listener));
+        auto server = serve_truncated_utf8(loia::move(listener));
         auto client = consume_truncated_utf8(port);
         loop.schedule(server);
         loop.schedule(client);
         loop.run();
-        std::ignore = server.value();
-        std::ignore = client.value();
+        loia::ignore = server.value();
+        loia::ignore = client.value();
     }
 
     return 0;

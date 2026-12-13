@@ -1,27 +1,13 @@
-#include "client.h"
+module lighter.http;
 
-#include <array>
-#include <cstdio>
-#include <cstdlib>
-#include <memory>
-#include <mutex>
-#include <utility>
-
-#include <lighter/http/bound_client.h>
-#include <lighter/http/runtime.h>
-#include <lighter/utils/panic.h>
+import :detail;
+import lighter.internal.curl;
+import loia.core;
+import loia.mem;
 
 namespace lighter::http {
 
 namespace detail {
-
-/// Cookies, DNS cache and TLS sessions shared by every copy of a Client. The
-/// copies may run on different loops and threads, so the share handle locks
-/// each kind of data through `locks`; declared first, they outlive `share`.
-struct SharedResources {
-    std::array<std::mutex, CURL_LOCK_DATA_LAST> locks;
-    curl::ShareHandle share{};
-};
 
 CURLSH *shared_resources_handle(const SharedResources &shared) noexcept { return shared.share.get(); }
 
@@ -29,71 +15,74 @@ CURLSH *shared_resources_handle(const SharedResources &shared) noexcept { return
 
 namespace {
 
-std::shared_ptr<detail::SharedResources> require_shared_resources() {
+loia::Arc<detail::SharedResources> require_shared_resources() {
     auto resources = detail::make_shared_resources();
     if (!resources) {
-        std::fprintf(stderr, "fatal: failed to initialize curl shared resources\n");
-        std::abort();
+        lighter::panic("failed to initialize curl shared resources");
     }
-    return resources;
+    return loia::move(*resources);
 }
 
-std::mutex &share_lock(curl_lock_data data, void *userptr) {
+detail::SharedLockSlot &share_lock(curl_lock_data data, void *userptr) noexcept {
     auto *resources = static_cast<detail::SharedResources *>(userptr);
-    LIGHTER_ASSERT(resources != nullptr);
+    lighter::detail::check_assert(resources != nullptr, "curl share lock userdata is null");
     const auto index = static_cast<usize>(data);
-    LIGHTER_ASSERT(index < resources->locks.size());
+    lighter::detail::check_assert(index < resources->locks.size(), "curl share lock index out of range");
     return resources->locks[index];
 }
 
-void lock_share(CURL *, curl_lock_data data, curl_lock_access, void *userptr) { share_lock(data, userptr).lock(); }
+void lock_share(CURL *, curl_lock_data data, curl_lock_access, void *userptr) noexcept { share_lock(data, userptr).lock(); }
 
-void unlock_share(CURL *, curl_lock_data data, void *userptr) { share_lock(data, userptr).unlock(); }
+void unlock_share(CURL *, curl_lock_data data, void *userptr) noexcept { share_lock(data, userptr).unlock(); }
 
 } // namespace
 
-std::shared_ptr<detail::SharedResources> detail::make_shared_resources() {
+loia::Optional<loia::Arc<detail::SharedResources>> detail::make_shared_resources() {
     if (auto code = detail::ensure_curl_runtime(); !curl::ok(code)) {
-        return {};
+        return loia::nullopt;
     }
 
-    auto resources = std::make_shared<detail::SharedResources>();
+    auto resources = loia::make_arc<detail::SharedResources>();
     resources->share = curl::ShareHandle::create();
     if (!resources->share) {
-        return {};
+        return loia::nullopt;
     }
 
     // One Client's copies may drive transfers from several threads at once.
     if (!curl::ok(curl::share_setopt(resources->share.get(), CURLSHOPT_LOCKFUNC, &lock_share)) ||
         !curl::ok(curl::share_setopt(resources->share.get(), CURLSHOPT_UNLOCKFUNC, &unlock_share)) ||
         !curl::ok(curl::share_setopt(resources->share.get(), CURLSHOPT_USERDATA, static_cast<void *>(resources.get())))) {
-        return {};
+        return loia::nullopt;
     }
 
     if (auto err = curl::share_setopt(resources->share.get(), CURLSHOPT_SHARE, CURL_LOCK_DATA_COOKIE); !curl::ok(err)) {
-        return {};
+        return loia::nullopt;
     }
 
     if (auto err = curl::share_setopt(resources->share.get(), CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS); !curl::ok(err)) {
-        return {};
+        return loia::nullopt;
     }
 
     // SSL session sharing is best-effort: skip if curl was built without SSL.
-    curl::share_setopt(resources->share.get(), CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
+    [[maybe_unused]] auto ssl_err = curl::share_setopt(resources->share.get(), CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
 
     return resources;
 }
 
 Client::Client() : shared(require_shared_resources()) {}
 
-Client::~Client() = default;
+Client::~Client() noexcept = default;
+
+Client::Client(const Client &) = default;
+
+Client &Client::operator=(const Client &) = default;
 
 Client::Client(Client &&) noexcept = default;
 
 Client &Client::operator=(Client &&) noexcept = default;
 
-BoundClient Client::on(EventLoop &loop) & noexcept { return BoundClient(*this, loop); }
+BoundClient Client::on(EventLoop &loop) & { return BoundClient(*this, loop); }
 
-BoundClient Client::on(EventLoop &loop) && noexcept { return BoundClient(std::move(*this), loop); }
+BoundClient Client::on(EventLoop &loop) && noexcept { return BoundClient(loia::move(*this), loop); }
 
 } // namespace lighter::http

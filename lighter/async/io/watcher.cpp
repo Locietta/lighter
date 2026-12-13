@@ -1,17 +1,8 @@
-#include "watcher.h"
+module lighter.async;
 
-#include <algorithm>
-#include <chrono>
-#include <csignal>
-#include <memory>
-#include <utility>
-#include <vector>
-
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
-#include <lighter/async/io/awaiter.h>
-#include <lighter/async/io/loop.h>
-#include <lighter/async/vocab/error.h>
+import :native;
+import lighter.internal.uv;
+import loia.core;
 
 namespace lighter {
 
@@ -50,8 +41,8 @@ struct Check::Self : uv::handle<Check::Self, uv_check_t> {
 namespace {
 
 template <typename SelfT, typename HandleT>
-struct BasicTickAwait : uv::AwaitOp<BasicTickAwait<SelfT, HandleT>> {
-    using await_base = uv::AwaitOp<BasicTickAwait<SelfT, HandleT>>;
+struct BasicTickAwait : detail::AwaitOp<BasicTickAwait<SelfT, HandleT>> {
+    using await_base = detail::AwaitOp<BasicTickAwait<SelfT, HandleT>>;
     using promise_t = Task<void, Error>::promise_type;
 
     // Watcher self that owns waiter/pending counters.
@@ -64,7 +55,7 @@ struct BasicTickAwait : uv::AwaitOp<BasicTickAwait<SelfT, HandleT>> {
     // Called by destroy(): the handle closes without another tick, so a
     // pending wait() completes with k_operation_aborted instead of hanging.
     static void abort(SelfT &watcher) noexcept {
-        if (auto *w = std::exchange(watcher.waiter, nullptr)) {
+        if (auto *w = loia::exchange(watcher.waiter, nullptr)) {
             static_cast<BasicTickAwait *>(w)->error = Error::k_operation_aborted;
             w->complete();
         }
@@ -84,7 +75,7 @@ struct BasicTickAwait : uv::AwaitOp<BasicTickAwait<SelfT, HandleT>> {
 
     static void on_fire(HandleT *handle) {
         auto *watcher = static_cast<SelfT *>(handle->data);
-        LIGHTER_ASSERT(watcher != nullptr);
+        detail::check_assert(watcher != nullptr, "watcher != nullptr");
 
         if (watcher->waiter) {
             auto w = watcher->waiter;
@@ -95,10 +86,9 @@ struct BasicTickAwait : uv::AwaitOp<BasicTickAwait<SelfT, HandleT>> {
         }
     }
 
-    bool await_ready() const noexcept { return self && self->pending > 0; }
+    inline bool await_ready() const noexcept { return self && self->pending > 0; }
 
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_t> waiting,
-                                          SourceLocation loc = SourceLocation::current()) noexcept {
+    CoroutineHandle<> await_suspend(CoroutineHandle<promise_t> waiting, SourceLocation loc = SourceLocation::current()) noexcept {
         if (!self) {
             return waiting;
         }
@@ -106,7 +96,7 @@ struct BasicTickAwait : uv::AwaitOp<BasicTickAwait<SelfT, HandleT>> {
         return this->attach(waiting.promise(), loc);
     }
 
-    Error await_resume() noexcept {
+    inline Error await_resume() noexcept {
         if (self && !error && self->pending > 0) {
             self->pending -= 1;
         }
@@ -130,12 +120,12 @@ void Idle::Self::abort_waiters() noexcept { idle_await::abort(*this); }
 void Prepare::Self::abort_waiters() noexcept { prepare_await::abort(*this); }
 void Check::Self::abort_waiters() noexcept { check_await::abort(*this); }
 
-#define LIGHTER_DEFINE_WATCHER_SPECIAL_MEMBERS(WatcherType)                               \
-    WatcherType::WatcherType() noexcept = default;                                        \
-    WatcherType::WatcherType(UniqueHandle<Self> self) noexcept : self(std::move(self)) {} \
-    WatcherType::~WatcherType() = default;                                                \
-    WatcherType::WatcherType(WatcherType &&other) noexcept = default;                     \
-    WatcherType &WatcherType::operator=(WatcherType &&other) noexcept = default;          \
+#define LIGHTER_DEFINE_WATCHER_SPECIAL_MEMBERS(WatcherType)                                \
+    WatcherType::WatcherType() noexcept = default;                                         \
+    WatcherType::WatcherType(UniqueHandle<Self> self) noexcept : self(loia::move(self)) {} \
+    WatcherType::~WatcherType() = default;                                                 \
+    WatcherType::WatcherType(WatcherType &&other) noexcept = default;                      \
+    WatcherType &WatcherType::operator=(WatcherType &&other) noexcept = default;           \
     WatcherType::Self *WatcherType::operator->() noexcept { return self.get(); }
 
 LIGHTER_DEFINE_WATCHER_SPECIAL_MEMBERS(Timer)
@@ -148,20 +138,20 @@ LIGHTER_DEFINE_WATCHER_SPECIAL_MEMBERS(Check)
 Timer Timer::create(EventLoop &loop) {
     auto self = Self::make();
     auto &handle = self->handle;
-    uv::timer_init(loop, handle);
+    uv::timer_init(uv::from_native_loop(loop.native_handle()), handle);
 
-    return Timer(std::move(self));
+    return Timer(loia::move(self));
 }
 
-void Timer::start(std::chrono::milliseconds timeout, std::chrono::milliseconds repeat) {
-    LIGHTER_ASSERT(timeout.count() >= 0 && repeat.count() >= 0);
+void Timer::start(loia::Duration timeout, loia::Duration repeat) {
+    detail::check_assert(timeout.as_ns() >= 0 && repeat.as_ns() >= 0, "timeout.as_ns() >= 0 && repeat.as_ns() >= 0");
     if (!self) {
         return;
     }
 
     auto &handle = self->handle;
     uv::timer_start(
-        handle, [](uv_timer_t *h) { timer_await::on_fire(h); }, static_cast<u64>(timeout.count()), static_cast<u64>(repeat.count()));
+        handle, [](uv_timer_t *h) { timer_await::on_fire(h); }, detail::duration_ceil_ms(timeout), detail::duration_ceil_ms(repeat));
 }
 
 void Timer::stop() {
@@ -198,9 +188,9 @@ Task<void, Error> Timer::wait() {
     WatcherType WatcherType::create(EventLoop &loop) {                                                        \
         auto self = Self::make();                                                                             \
         auto &handle = self->handle;                                                                          \
-        INIT_FN(loop, handle);                                                                                \
+        INIT_FN(uv::from_native_loop(loop.native_handle()), handle);                                          \
                                                                                                               \
-        return WatcherType(std::move(self));                                                                  \
+        return WatcherType(loia::move(self));                                                                 \
     }                                                                                                         \
                                                                                                               \
     void WatcherType::start() {                                                                               \
@@ -249,20 +239,20 @@ LIGHTER_DEFINE_TICK_WATCHER_METHODS(Check, uv_check_t, check_await, uv::check_in
 
 #undef LIGHTER_DEFINE_TICK_WATCHER_METHODS
 
-static Task<> sleep_impl(std::chrono::milliseconds timeout, EventLoop &loop) {
+static Task<> sleep_impl(loia::Duration timeout, EventLoop &loop) {
     auto t = Timer::create(loop);
-    t.start(timeout, std::chrono::milliseconds{0});
+    t.start(timeout);
 
     // The Timer is local and freshly created, so the only failures wait() can
     // report - no handle, or a second concurrent waiter - are both unreachable
     // here. Keeping sleep() as Task<> spares every caller an error channel it
     // could never observe.
     [[maybe_unused]] auto result = co_await t.wait();
-    LIGHTER_ASSERT(!result.has_error());
+    detail::check_assert(!result.has_error(), "!result.has_error()");
 }
 
-Task<> sleep(std::chrono::milliseconds timeout, EventLoop &loop) {
-    LIGHTER_ASSERT(timeout.count() >= 0);
+Task<> sleep(loia::Duration timeout, EventLoop &loop) {
+    detail::check_assert(timeout.as_ns() >= 0, "timeout.as_ns() >= 0");
     return sleep_impl(timeout, loop);
 }
 

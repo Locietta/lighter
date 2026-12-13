@@ -1,9 +1,3 @@
-#include <iterator>
-#include <string>
-#include <string_view>
-#include <utility>
-#include <vector>
-
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -16,23 +10,22 @@
 #include <windows.h>
 #endif
 
-#include <lighter/async/async.h>
-#include <lighter/async/detail/terminal_input_decoder.h>
-#include <lighter/encoding/utf8.h>
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
+import lighter.async;
+import loia.core;
+import loia.text;
+import loia.containers.seq;
 
 namespace {
 
 using namespace lighter;
 
-void feed(detail::TerminalInputDecoder &decoder, std::string_view bytes, std::vector<TerminalEvent> &events) {
-    auto emit = [&events](TerminalEvent event) { events.push_back(std::move(event)); };
+void feed(detail::TerminalInputDecoder &decoder, loia::StrView bytes, loia::Vec<TerminalEvent> &events) {
+    auto emit = [&events](TerminalEvent event) { events.push_back(loia::move(event)); };
     decoder.feed(bytes, emit);
 }
 
-void flush_escape(detail::TerminalInputDecoder &decoder, std::vector<TerminalEvent> &events) {
-    auto emit = [&events](TerminalEvent event) { events.push_back(std::move(event)); };
+void flush_escape(detail::TerminalInputDecoder &decoder, loia::Vec<TerminalEvent> &events) {
+    auto emit = [&events](TerminalEvent event) { events.push_back(loia::move(event)); };
     decoder.flush_escape(emit);
 }
 
@@ -51,9 +44,9 @@ void check_terminal_basics() {
 
 void check_text_and_utf8_chunking() {
     detail::TerminalInputDecoder decoder;
-    std::vector<TerminalEvent> events;
+    loia::Vec<TerminalEvent> events;
 
-    feed(decoder, std::string_view("a\xc3", 2), events);
+    feed(decoder, loia::StrView("a\xc3", 2), events);
     lighter::check(events.size() == 1 && events[0].kind == TerminalEventKind::TEXT && events[0].text == "a",
                    "complete text before a partial UTF-8 sequence must be emitted");
 
@@ -64,7 +57,7 @@ void check_text_and_utf8_chunking() {
 
 void check_key_sequences() {
     struct KeyCase {
-        std::string_view encoded;
+        loia::StrView encoded;
         TerminalKey key;
     };
     constexpr KeyCase cases[] = {
@@ -74,9 +67,9 @@ void check_key_sequences() {
 
     for (const auto &[encoded, expected] : cases) {
         detail::TerminalInputDecoder decoder;
-        std::vector<TerminalEvent> events;
+        loia::Vec<TerminalEvent> events;
         for (const char byte : encoded) {
-            feed(decoder, std::string_view(&byte, 1), events);
+            feed(decoder, loia::StrView(&byte, 1), events);
         }
         lighter::check(events.size() == 1 && events[0].kind == TerminalEventKind::KEY && events[0].key == expected,
                        "a key sequence split at every byte must decode exactly once");
@@ -86,7 +79,7 @@ void check_key_sequences() {
 
 void check_modified_and_unknown_escape_sequences() {
     struct ModifiedKeyCase {
-        std::string_view encoded;
+        loia::StrView encoded;
         TerminalKey key;
         TerminalModifiers modifiers;
     };
@@ -98,9 +91,9 @@ void check_modified_and_unknown_escape_sequences() {
 
     for (const auto &[encoded, key, modifiers] : cases) {
         detail::TerminalInputDecoder decoder;
-        std::vector<TerminalEvent> events;
+        loia::Vec<TerminalEvent> events;
         for (const char byte : encoded) {
-            feed(decoder, std::string_view(&byte, 1), events);
+            feed(decoder, loia::StrView(&byte, 1), events);
         }
         lighter::check(events.size() == 1 && events[0].kind == TerminalEventKind::KEY && events[0].key == key &&
                            events[0].modifiers == modifiers,
@@ -108,10 +101,10 @@ void check_modified_and_unknown_escape_sequences() {
     }
 
     detail::TerminalInputDecoder decoder;
-    std::vector<TerminalEvent> events;
-    for (const auto encoded : {std::string_view("\x1b[42;7z"), std::string_view("\x1bOZ")}) {
+    loia::Vec<TerminalEvent> events;
+    for (const auto encoded : loia::Array<loia::StrView, 2>{loia::StrView("\x1b[42;7z"), loia::StrView("\x1bOZ")}) {
         for (const char byte : encoded) {
-            feed(decoder, std::string_view(&byte, 1), events);
+            feed(decoder, loia::StrView(&byte, 1), events);
         }
         lighter::check(events.size() == 1 && events[0].kind == TerminalEventKind::KEY && events[0].key == TerminalKey::UNKNOWN,
                        "an unsupported complete terminal key sequence must be consumed as one unknown key");
@@ -124,7 +117,7 @@ void check_modified_and_unknown_escape_sequences() {
 
 void check_escape_timeout() {
     detail::TerminalInputDecoder decoder;
-    std::vector<TerminalEvent> events;
+    loia::Vec<TerminalEvent> events;
 
     feed(decoder, "\x1b[", events);
     lighter::check(events.empty() && decoder.escape_pending(), "an incomplete escape sequence must wait for its timeout");
@@ -136,17 +129,17 @@ void check_escape_timeout() {
 
 void check_control_bytes() {
     detail::TerminalInputDecoder decoder;
-    std::vector<TerminalEvent> events;
-    std::string input;
-    for (const u8 byte : {u8{0}, u8{1}, u8{7}, u8{15}, u8{26}, u8{28}, u8{29}, u8{30}, u8{31}}) {
+    loia::Vec<TerminalEvent> events;
+    loia::String input;
+    for (const u8 byte : loia::Array<u8, 9>{u8{0}, u8{1}, u8{7}, u8{15}, u8{26}, u8{28}, u8{29}, u8{30}, u8{31}}) {
         input.push_back(static_cast<char>(byte));
     }
     input.push_back('x');
     feed(decoder, input, events);
 
-    constexpr std::string_view expected[] = {" ", "a", "g", "o", "z", "\\", "]", "^", "_"};
-    lighter::check(events.size() == std::size(expected) + 1, "control bytes must not block later input");
-    for (usize i = 0; i < std::size(expected); ++i) {
+    constexpr loia::Array<loia::StrView, 9> expected = {" ", "a", "g", "o", "z", "\\", "]", "^", "_"};
+    lighter::check(events.size() == expected.size() + 1, "control bytes must not block later input");
+    for (usize i = 0; i < expected.size(); ++i) {
         lighter::check(events[i].kind == TerminalEventKind::KEY && events[i].key == TerminalKey::CHARACTER &&
                            events[i].modifiers == TerminalModifiers::CONTROL && events[i].text == expected[i],
                        "control bytes must decode to their conventional key identity");
@@ -162,13 +155,13 @@ void check_control_bytes() {
 }
 
 void check_paste_chunking() {
-    constexpr std::string_view start = "\x1b[200~";
-    constexpr std::string_view end = "\x1b[201~";
+    constexpr loia::StrView start = "\x1b[200~";
+    constexpr loia::StrView end = "\x1b[201~";
 
     for (usize start_split = 1; start_split < start.size(); ++start_split) {
         for (usize end_split = 1; end_split < end.size(); ++end_split) {
             detail::TerminalInputDecoder decoder;
-            std::vector<TerminalEvent> events;
+            loia::Vec<TerminalEvent> events;
             feed(decoder, start.substr(0, start_split), events);
             feed(decoder, start.substr(start_split), events);
             feed(decoder, "one\ntwo", events);
@@ -183,7 +176,7 @@ void check_paste_chunking() {
 
 void check_focus_sequences() {
     detail::TerminalInputDecoder decoder;
-    std::vector<TerminalEvent> events;
+    loia::Vec<TerminalEvent> events;
     feed(decoder, "\x1b[I\x1b[O", events);
     lighter::check(events.size() == 2 && events[0].kind == TerminalEventKind::FOCUS && events[0].focused &&
                        events[1].kind == TerminalEventKind::FOCUS && !events[1].focused,
@@ -192,10 +185,10 @@ void check_focus_sequences() {
 
 void check_mouse_sequences() {
     detail::TerminalInputDecoder decoder;
-    std::vector<TerminalEvent> events;
+    loia::Vec<TerminalEvent> events;
 
-    constexpr std::string_view wheel_up = "\x1b[<92;12;7M";
-    for (const char byte : wheel_up) feed(decoder, std::string_view(&byte, 1), events);
+    constexpr loia::StrView wheel_up = "\x1b[<92;12;7M";
+    for (const char byte : wheel_up) feed(decoder, loia::StrView(&byte, 1), events);
     lighter::check(events.size() == 1 && events[0].kind == TerminalEventKind::MOUSE && events[0].x == 11 && events[0].y == 6 &&
                        events[0].wheel_delta == 120 &&
                        events[0].modifiers == (TerminalModifiers::SHIFT | TerminalModifiers::ALT | TerminalModifiers::CONTROL),
@@ -220,19 +213,19 @@ bool same_event(const TerminalEvent &lhs, const TerminalEvent &rhs) {
            lhs.wheel_delta == rhs.wheel_delta && lhs.pressed == rhs.pressed && lhs.focused == rhs.focused;
 }
 
-std::vector<TerminalEvent> decode_chunks(std::string_view bytes, usize chunk_size) {
+loia::Vec<TerminalEvent> decode_chunks(loia::StrView bytes, usize chunk_size) {
     detail::TerminalInputDecoder decoder;
-    std::vector<TerminalEvent> events;
+    loia::Vec<TerminalEvent> events;
     for (usize offset = 0; offset < bytes.size(); offset += chunk_size) {
-        feed(decoder, bytes.substr(offset, std::min(chunk_size, bytes.size() - offset)), events);
+        feed(decoder, bytes.substr(offset, loia::min(chunk_size, bytes.size() - offset)), events);
     }
     flush_escape(decoder, events);
-    std::vector<TerminalEvent> normalized;
+    loia::Vec<TerminalEvent> normalized;
     for (auto &event : events) {
         if (event.kind == TerminalEventKind::TEXT && !normalized.empty() && normalized.back().kind == TerminalEventKind::TEXT) {
             normalized.back().text += event.text;
         } else {
-            normalized.push_back(std::move(event));
+            normalized.push_back(loia::move(event));
         }
     }
     return normalized;
@@ -246,12 +239,12 @@ void check_decoder_chunk_fuzz() {
     };
 
     for (usize sample = 0; sample < 500; ++sample) {
-        std::string input;
+        loia::String input;
         const auto size = static_cast<usize>(next() % 257);
         input.reserve(size);
         for (usize index = 0; index < size; ++index) input.push_back(static_cast<char>(next() & 0xff));
 
-        const auto whole = decode_chunks(input, std::max<usize>(1, input.size()));
+        const auto whole = decode_chunks(input, loia::max<usize>(1, input.size()));
         const auto chunked = decode_chunks(input, 1 + next() % 11);
         lighter::check(whole.size() == chunked.size(), "terminal decoding must be invariant under arbitrary byte chunking");
         for (usize index = 0; index < whole.size(); ++index) {
@@ -290,7 +283,7 @@ void check_windows_console_restoration() {
         EventLoop loop;
         auto opened = TerminalSession::open(input_fd, output_fd, TerminalSession::Options(), loop);
         lighter::check(opened.has_value(), "Windows terminal session could not be opened");
-        auto session = *std::move(opened);
+        auto session = *loia::move(opened);
         lighter::check(session.active(), "Windows terminal session must become active");
         lighter::check(!session.suspend(), "Windows terminal session could not suspend");
         DWORD suspended_input_mode = 0;

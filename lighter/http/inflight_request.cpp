@@ -1,17 +1,17 @@
-#include "inflight_request.h"
+module lighter.http;
 
-#include <limits>
-#include <string_view>
-#include <utility>
-
-#include <lighter/http/util.h>
-#include <lighter/utils/panic.h>
+import :detail;
+import lighter.internal.curl;
+import loia.core;
+import loia.mem;
+import loia.text;
+import loia.containers.seq;
 
 namespace lighter::http {
 
 namespace {
 
-constexpr int tls_version_rank(http::TlsVersion value) noexcept {
+constexpr i32 tls_version_rank(http::TlsVersion value) noexcept {
     switch (value) {
         case http::TlsVersion::TLS1_0: return 10;
         case http::TlsVersion::TLS1_1: return 11;
@@ -28,12 +28,12 @@ namespace detail {
 
 namespace {
 
-bool bind_easy(CURL *easy, const std::shared_ptr<SharedResources> &shared, bool enable_record_cookie) noexcept {
+bool bind_easy(CURL *easy, const loia::Optional<loia::Arc<SharedResources>> &shared, bool enable_record_cookie) noexcept {
     if (!easy || !shared) {
         return false;
     }
 
-    auto *share_handle = shared_resources_handle(*shared);
+    auto *share_handle = shared_resources_handle(**shared);
     if (!share_handle) {
         return false;
     }
@@ -51,53 +51,33 @@ bool bind_easy(CURL *easy, const std::shared_ptr<SharedResources> &shared, bool 
     return true;
 }
 
-} // namespace
-
-long to_curl_ssl_min(http::TlsVersion value) noexcept {
+constexpr long to_curl_ssl_min(http::TlsVersion value) noexcept {
     switch (value) {
-        case http::TlsVersion::TLS1_0: return CURL_SSLVERSION_TLSv1_0;
-        case http::TlsVersion::TLS1_1: return CURL_SSLVERSION_TLSv1_1;
-        case http::TlsVersion::TLS1_2: return CURL_SSLVERSION_TLSv1_2;
-        case http::TlsVersion::TLS1_3: return CURL_SSLVERSION_TLSv1_3;
+        case http::TlsVersion::TLS1_0: return curl::k_sslversion_tls1_0;
+        case http::TlsVersion::TLS1_1: return curl::k_sslversion_tls1_1;
+        case http::TlsVersion::TLS1_2: return curl::k_sslversion_tls1_2;
+        case http::TlsVersion::TLS1_3: return curl::k_sslversion_tls1_3;
     }
 
-    return CURL_SSLVERSION_DEFAULT;
+    return curl::k_sslversion_default;
 }
 
-long to_curl_ssl_max(http::TlsVersion value) noexcept {
+constexpr long to_curl_ssl_max(http::TlsVersion value) noexcept {
     switch (value) {
-        case http::TlsVersion::TLS1_0:
-#ifdef CURL_SSLVERSION_MAX_TLSv1_0
-            return CURL_SSLVERSION_MAX_TLSv1_0;
-#else
-            return 0;
-#endif
-        case http::TlsVersion::TLS1_1:
-#ifdef CURL_SSLVERSION_MAX_TLSv1_1
-            return CURL_SSLVERSION_MAX_TLSv1_1;
-#else
-            return 0;
-#endif
-        case http::TlsVersion::TLS1_2:
-#ifdef CURL_SSLVERSION_MAX_TLSv1_2
-            return CURL_SSLVERSION_MAX_TLSv1_2;
-#else
-            return 0;
-#endif
-        case http::TlsVersion::TLS1_3:
-#ifdef CURL_SSLVERSION_MAX_TLSv1_3
-            return CURL_SSLVERSION_MAX_TLSv1_3;
-#else
-            return 0;
-#endif
+        case http::TlsVersion::TLS1_0: return curl::k_sslversion_max_tls1_0;
+        case http::TlsVersion::TLS1_1: return curl::k_sslversion_max_tls1_1;
+        case http::TlsVersion::TLS1_2: return curl::k_sslversion_max_tls1_2;
+        case http::TlsVersion::TLS1_3: return curl::k_sslversion_max_tls1_3;
     }
 
     return 0;
 }
 
+} // namespace
+
 InflightRequest::InflightRequest(http::Request request) noexcept
-    : RequestSettings(std::move(request)), shared(std::move(request.shared)), method_name(std::move(request.method_name)),
-      url_string(std::move(request.url_string)), query_params(std::move(request.query_params)), body_text(std::move(request.body_text)) {
+    : RequestSettings(loia::move(request)), shared(loia::move(request.shared)), method_name(loia::move(request.method_name)),
+      url_string(loia::move(request.url_string)), query_params(loia::move(request.query_params)), body_text(loia::move(request.body_text)) {
     easy = curl::EasyHandle::create();
     if (!easy) {
         fail(CURLE_FAILED_INIT);
@@ -113,21 +93,21 @@ InflightRequest::InflightRequest(http::Request request) noexcept
 
 void InflightRequest::enable_streaming() {
     if (!conduit) {
-        conduit = std::make_unique<StreamConduit>();
+        auto &c = conduit.emplace();
         // High water + one curl burst headroom: keeps in-window appends from
         // reallocating so handed-out chunk views stay stable in practice.
-        conduit->buffer.reserve(StreamConduit::k_high_water + 32 * 1024);
+        c->buffer.reserve(StreamConduit::k_high_water + 32 * 1024);
     }
 }
 
 usize InflightRequest::on_write(char *data, usize size, usize count, void *userdata) {
     auto *self = static_cast<InflightRequest *>(userdata);
-    LIGHTER_ASSERT(self != nullptr);
+    lighter::detail::check_assert(self != nullptr, "InflightRequest::on_write userdata is null");
 
     const auto bytes = size * count;
 
     if (self->conduit) {
-        auto &conduit = *self->conduit;
+        auto &conduit = **self->conduit;
         // body bytes mean the final headers are complete, whatever on_header
         // concluded (belt and braces for exotic servers)
         conduit.finalize_headers(self->out);
@@ -135,24 +115,24 @@ usize InflightRequest::on_write(char *data, usize size, usize count, void *userd
             // rejecting the chunk pauses the transfer; curl re-delivers it
             // after curl_easy_pause(CURLPAUSE_CONT)
             conduit.paused = true;
-            return CURL_WRITEFUNC_PAUSE;
+            return curl::k_writefunc_pause;
         }
         conduit.buffer.append(data, bytes);
         conduit.readable.set();
         return bytes;
     }
 
-    auto *begin = reinterpret_cast<const byte *>(data);
-    self->out.body.insert(self->out.body.end(), begin, begin + bytes);
+    auto *begin = reinterpret_cast<const u8 *>(data);
+    self->out.body.append_range(loia::Span<const u8>(begin, bytes));
     return bytes;
 }
 
 usize InflightRequest::on_header(char *data, usize size, usize count, void *userdata) {
     auto *self = static_cast<InflightRequest *>(userdata);
-    LIGHTER_ASSERT(self != nullptr);
+    lighter::detail::check_assert(self != nullptr, "InflightRequest::on_header userdata is null");
 
     const auto bytes = size * count;
-    std::string_view line(data, bytes);
+    loia::StrView line(data, bytes);
     while (line.ends_with('\n') || line.ends_with('\r')) {
         line.remove_suffix(1);
     }
@@ -160,7 +140,7 @@ usize InflightRequest::on_header(char *data, usize size, usize count, void *user
     if (line.empty()) {
         // end of one header block; for streaming, decide whether it was final
         if (self->conduit) {
-            auto &conduit = *self->conduit;
+            auto &conduit = **self->conduit;
             const auto status = conduit.pending_status;
             // 1xx blocks and redirects curl will follow are not the final
             // response. curl follows only a 3xx that carries a Location (and
@@ -179,39 +159,40 @@ usize InflightRequest::on_header(char *data, usize size, usize count, void *user
     if (line.starts_with("HTTP/")) {
         self->out.headers.clear();
         if (self->conduit) {
+            auto &conduit = **self->conduit;
             long status = 0;
-            if (auto space = line.find(' '); space != std::string_view::npos) {
-                auto rest = line.substr(space + 1);
+            if (auto space = line.find(' '); space.has_value()) {
+                auto rest = line.substr(*space + 1);
                 for (usize i = 0; i < rest.size() && rest[i] >= '0' && rest[i] <= '9'; ++i) {
                     status = status * 10 + (rest[i] - '0');
                 }
             }
-            self->conduit->pending_status = status;
-            self->conduit->has_location = false;
+            conduit.pending_status = status;
+            conduit.has_location = false;
         }
         return bytes;
     }
 
     const auto colon = line.find(':');
-    if (colon == std::string_view::npos) {
+    if (!colon.has_value()) {
         return bytes;
     }
 
-    auto name = detail::trim_ascii(line.substr(0, colon));
-    auto value = detail::trim_ascii(line.substr(colon + 1));
+    auto name = detail::trim_ascii(line.substr(0, *colon));
+    auto value = detail::trim_ascii(line.substr(*colon + 1));
     if (self->conduit && !value.empty() && detail::iequals(name, "location")) {
-        self->conduit->has_location = true;
+        (*self->conduit)->has_location = true;
     }
-    self->out.headers.push_back({name, value});
+    self->out.headers.push_back({loia::move(name), loia::move(value)});
     return bytes;
 }
 
 bool InflightRequest::fail(Error err) noexcept {
-    result = std::move(err);
+    result = loia::move(err);
     return false;
 }
 
-bool InflightRequest::fail(curl::EasyError code) noexcept { return fail(Error::from_curl(code)); }
+bool InflightRequest::fail(curl::EasyError code) noexcept { return fail(error_from_curl(code)); }
 
 bool InflightRequest::apply_url() noexcept {
     if (url_string.empty()) {
@@ -220,8 +201,8 @@ bool InflightRequest::apply_url() noexcept {
 
     final_url = url_string;
     if (!query_params.empty()) {
-        final_url += final_url.find('?') != std::string::npos ? '&' : '?';
-        final_url += detail::encode_pairs(query_params);
+        final_url += final_url.contains('?') ? '&' : '?';
+        final_url += detail::encode_pairs(query_params.as_span());
     }
 
     return easy_setopt(*this, CURLOPT_URL, final_url.c_str());
@@ -264,7 +245,7 @@ bool InflightRequest::apply_body() noexcept {
 
 bool InflightRequest::apply_headers() noexcept {
     for (const auto &item : header_list) {
-        std::string line = item.name;
+        loia::String line = item.name;
         line += ": ";
         line += item.value;
         if (!header_lines.append(line.c_str())) {
@@ -311,17 +292,9 @@ bool InflightRequest::apply_tls() noexcept {
         return fail(Error::invalid_request("min tls version must not exceed max tls version"));
     }
 
-#if LIBCURL_VERSION_NUM >= 0x075500
-    const char *protocols = tls_config.https_only ? "https" : "http,https";
-    if (!easy_setopt(*this, CURLOPT_PROTOCOLS_STR, protocols) || !easy_setopt(*this, CURLOPT_REDIR_PROTOCOLS_STR, protocols)) {
-        return false;
+    if (auto err = curl::set_allowed_protocols(easy.get(), tls_config.https_only); !curl::ok(err)) {
+        return fail(err);
     }
-#else
-    long protocols = tls_config.https_only ? CURLPROTO_HTTPS : static_cast<long>(CURLPROTO_HTTP | CURLPROTO_HTTPS);
-    if (!easy_setopt(*this, CURLOPT_PROTOCOLS, protocols) || !easy_setopt(*this, CURLOPT_REDIR_PROTOCOLS, protocols)) {
-        return false;
-    }
-#endif
 
     if (!easy_setopt(*this, CURLOPT_SSL_VERIFYPEER, tls_config.danger_accept_invalid_certs ? 0L : 1L) ||
         !easy_setopt(*this, CURLOPT_SSL_VERIFYHOST, tls_config.danger_accept_invalid_hostnames ? 0L : 2L)) {
@@ -337,12 +310,12 @@ bool InflightRequest::apply_tls() noexcept {
     }
 
     if (tls_config.min_version || tls_config.max_version) {
-        long version = CURL_SSLVERSION_DEFAULT;
+        long version = curl::k_sslversion_default;
         if (tls_config.min_version) {
             version = to_curl_ssl_min(*tls_config.min_version);
         }
         if (tls_config.max_version) {
-            auto upper = to_curl_ssl_max(*tls_config.max_version);
+            const auto upper = to_curl_ssl_max(*tls_config.max_version);
             if (upper == 0) {
                 return fail(Error::invalid_request("libcurl does not support the requested max tls version"));
             }
@@ -390,16 +363,33 @@ bool InflightRequest::apply_timeout() noexcept {
         return true;
     }
 
-    const auto timeout_ms = timeout_value->count();
-    if (timeout_ms < 0) {
+    if (timeout_value->as_ns() < 0) {
         return fail(Error::invalid_request("timeout must be non-negative"));
     }
 
-    if (timeout_ms > (std::numeric_limits<long>::max)()) {
+    const u64 timeout_ms = lighter::detail::duration_ceil_ms(*timeout_value);
+    if (timeout_ms > static_cast<u64>(loia::max_value<long>())) {
         return fail(Error::invalid_request("timeout exceeds libcurl timeout range"));
     }
 
     return easy_setopt(*this, CURLOPT_TIMEOUT_MS, static_cast<long>(timeout_ms));
+}
+
+bool InflightRequest::apply_connect_timeout() noexcept {
+    if (!connect_timeout_value) {
+        return true;
+    }
+
+    if (connect_timeout_value->as_ns() < 0) {
+        return fail(Error::invalid_request("connect timeout must be non-negative"));
+    }
+
+    const u64 timeout_ms = lighter::detail::duration_ceil_ms(*connect_timeout_value);
+    if (timeout_ms > static_cast<u64>(loia::max_value<long>())) {
+        return fail(Error::invalid_request("connect timeout exceeds libcurl timeout range"));
+    }
+
+    return easy_setopt(*this, CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(timeout_ms));
 }
 
 bool InflightRequest::apply_max_response_bytes() noexcept {
@@ -408,25 +398,38 @@ bool InflightRequest::apply_max_response_bytes() noexcept {
     }
 
     const auto limit = *max_response_bytes_value;
-    if (limit > static_cast<usize>((std::numeric_limits<curl_off_t>::max)())) {
+    if (limit > static_cast<usize>(loia::max_value<curl_off_t>())) {
         return fail(Error::invalid_request("max response bytes exceeds libcurl size range"));
     }
 
     return easy_setopt(*this, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(limit));
 }
 
-bool InflightRequest::apply_curl_options() noexcept {
-    for (const auto &option : curl_options) {
-        if (auto err = option(easy.get()); !curl::ok(err)) {
-            return fail(err);
-        }
+bool InflightRequest::apply_http_version() noexcept {
+    if (!http_version_value) {
+        return true;
     }
 
-    return true;
+    long version = curl::k_http_version_none;
+    switch (*http_version_value) {
+        case http::HttpVersion::DEFAULT: version = curl::k_http_version_none; break;
+        case http::HttpVersion::HTTP1_0: version = curl::k_http_version_1_0; break;
+        case http::HttpVersion::HTTP1_1: version = curl::k_http_version_1_1; break;
+        case http::HttpVersion::HTTP2: version = curl::k_http_version_2_0; break;
+        case http::HttpVersion::HTTP2_TLS: version = curl::k_http_version_2tls; break;
+        case http::HttpVersion::HTTP3:
+            if (curl::k_http_version_3 == 0) {
+                return fail(Error::invalid_request("libcurl does not support HTTP/3"));
+            }
+            version = curl::k_http_version_3;
+            break;
+    }
+
+    return easy_setopt(*this, CURLOPT_HTTP_VERSION, version);
 }
 
 bool InflightRequest::prepare() noexcept {
-    if (!easy || result.kind != ErrorKind::CURL || !curl::ok(result.curl_code)) {
+    if (!easy || !is_curl_ok(result)) {
         return false;
     }
 
@@ -435,11 +438,11 @@ bool InflightRequest::prepare() noexcept {
     }
 
     return apply_url() && apply_method() && apply_body() && apply_headers() && apply_cookies() && apply_user_agent() && apply_redirect() &&
-           apply_tls() && apply_proxy() && apply_timeout() && apply_max_response_bytes() && apply_curl_options();
+           apply_tls() && apply_proxy() && apply_timeout() && apply_connect_timeout() && apply_max_response_bytes() && apply_http_version();
 }
 
 bool InflightRequest::bind_runtime(void *opaque) noexcept {
-    if (!easy || result.kind != ErrorKind::CURL || !curl::ok(result.curl_code)) {
+    if (!easy || !is_curl_ok(result)) {
         return false;
     }
 
@@ -455,25 +458,25 @@ void InflightRequest::clear_runtime_binding() noexcept {
 }
 
 Outcome<Response, Error, Cancellation> InflightRequest::finish() noexcept {
-    if (result.kind != ErrorKind::CURL || !curl::ok(result.curl_code)) {
-        return Outcome<Response, Error, Cancellation>(outcome_error(std::move(result)));
+    if (!is_curl_ok(result)) {
+        return Outcome<Response, Error, Cancellation>(outcome_error(loia::move(result)));
     }
 
     long status = 0;
     if (auto err = curl::getinfo(easy.get(), CURLINFO_RESPONSE_CODE, &status); !curl::ok(err)) {
-        return Outcome<Response, Error, Cancellation>(outcome_error(Error::from_curl(err)));
+        return Outcome<Response, Error, Cancellation>(outcome_error(error_from_curl(err)));
     }
-    out.status = status;
+    out.status = static_cast<i32>(status);
 
     char *effective = nullptr;
     if (auto err = curl::getinfo(easy.get(), CURLINFO_EFFECTIVE_URL, &effective); curl::ok(err) && effective != nullptr) {
-        out.url = effective;
+        out.url = loia::String(effective);
     } else {
         out.url = final_url;
     }
 
     easy.reset();
-    return Outcome<Response, Error, Cancellation>(std::move(out));
+    return Outcome<Response, Error, Cancellation>(loia::move(out));
 }
 
 } // namespace detail

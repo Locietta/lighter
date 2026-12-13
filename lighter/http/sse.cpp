@@ -1,17 +1,18 @@
-#include "sse.h"
+module lighter.http;
 
-#include <charconv>
-#include <utility>
+import loia.core;
+import loia.text;
+import loia.containers.seq;
 
 namespace lighter::http::sse {
 
 namespace {
 
-constexpr std::string_view k_bom = "\xEF\xBB\xBF";
+inline constexpr loia::StrView k_bom = "\xEF\xBB\xBF";
 
 } // namespace
 
-void Parser::feed(std::string_view bytes) {
+void Parser::feed(loia::StrView bytes) {
     if (overflow) {
         return;
     }
@@ -48,10 +49,10 @@ void Parser::feed(std::string_view bytes) {
             }
         }
         if (c == '\n') {
-            process_line(pending);
+            process_line(pending.view());
             pending.clear();
         } else if (c == '\r') {
-            process_line(pending);
+            process_line(pending.view());
             pending.clear();
             skip_next_lf = true; // swallow the LF of a CRLF pair, even across chunks
         } else {
@@ -70,7 +71,7 @@ void Parser::feed(std::string_view bytes) {
     }
 }
 
-void Parser::process_line(std::string_view line) {
+void Parser::process_line(loia::StrView line) {
     if (line.empty()) {
         dispatch();
         return;
@@ -80,11 +81,11 @@ void Parser::process_line(std::string_view line) {
         return;
     }
 
-    std::string_view field = line;
-    std::string_view value;
-    if (auto colon = line.find(':'); colon != std::string_view::npos) {
-        field = line.substr(0, colon);
-        value = line.substr(colon + 1);
+    loia::StrView field = line;
+    loia::StrView value;
+    if (auto colon = line.find(':'); colon.has_value()) {
+        field = line.substr(0, *colon);
+        value = line.substr(*colon + 1);
         // exactly one leading space is stripped from the value
         if (!value.empty() && value.front() == ' ') {
             value.remove_prefix(1);
@@ -101,14 +102,12 @@ void Parser::process_line(std::string_view line) {
         event_type.assign(value);
     } else if (field == "id") {
         // an id containing NUL is ignored per spec
-        if (value.find('\0') == std::string_view::npos) {
+        if (!value.contains('\0')) {
             id_buffer.assign(value);
         }
     } else if (field == "retry") {
-        u64 ms = 0;
-        auto [ptr, ec] = std::from_chars(value.data(), value.data() + value.size(), ms);
-        if (ec == std::errc{} && ptr == value.data() + value.size()) {
-            retry = ms;
+        if (auto parsed = loia::from_chars<u64>(value); parsed) {
+            retry = *parsed;
         }
         // non-numeric retry values are ignored per spec
     }
@@ -127,21 +126,21 @@ void Parser::dispatch() {
     }
 
     Event out;
-    out.event = event_type.empty() ? std::string("message") : std::move(event_type);
-    out.data = std::move(data);
+    out.event = event_type.empty() ? loia::String("message") : loia::move(event_type);
+    out.data = loia::move(data);
     out.id = last_id;
-    ready.push_back(std::move(out));
+    ready.push_back(loia::move(out));
 
     event_type.clear();
     data.clear();
     has_data = false;
 }
 
-std::optional<Event> Parser::next() {
+loia::Optional<Event> Parser::next() {
     if (ready.empty()) {
-        return std::nullopt;
+        return loia::nullopt;
     }
-    Event out = std::move(ready.front());
+    Event out = loia::move(ready.front());
     ready.pop_front();
     return out;
 }

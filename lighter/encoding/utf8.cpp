@@ -1,13 +1,12 @@
-#include "utf8.h"
+module lighter.core;
 
-#include <cstring>
-
-#include <lighter/utils/panic.h>
+import loia.core;
+import loia.text;
 
 namespace lighter::encoding::utf8 {
 
-Decoded decode_one(std::string_view bytes) noexcept {
-    LIGHTER_ASSERT(!bytes.empty());
+Decoded decode_one(loia::StrView bytes) noexcept {
+    detail::check_assert(!bytes.empty(), "utf8::decode_one requires non-empty input");
     const auto b0 = static_cast<u8>(bytes[0]);
     if (b0 < 0x80) {
         return {b0, 1, DecodeStatus::OK};
@@ -82,7 +81,7 @@ Encoded encode_one(char32_t codepoint) noexcept {
     return out;
 }
 
-usize find_invalid(std::string_view bytes) noexcept {
+loia::Optional<usize> find_invalid(loia::StrView bytes) noexcept {
     usize i = 0;
     while (i < bytes.size()) {
         if (static_cast<u8>(bytes[i]) < 0x80) {
@@ -95,10 +94,10 @@ usize find_invalid(std::string_view bytes) noexcept {
         }
         i += decoded.size;
     }
-    return std::string_view::npos;
+    return loia::nullopt;
 }
 
-usize complete_prefix_len(std::string_view bytes) noexcept {
+usize complete_prefix_len(loia::StrView bytes) noexcept {
     // A sequence still awaiting input is at most 3 bytes (4-byte lead plus
     // two continuations), so only the tail can be pending.
     const usize n = bytes.size();
@@ -119,7 +118,7 @@ usize complete_prefix_len(std::string_view bytes) noexcept {
     return n;
 }
 
-void append_sanitized(std::string &out, std::string_view bytes) {
+void append_sanitized(loia::String &out, loia::StrView bytes) noexcept {
     usize valid_start = 0;
     usize i = 0;
     while (i < bytes.size()) {
@@ -142,14 +141,13 @@ void append_sanitized(std::string &out, std::string_view bytes) {
     out.append(bytes.substr(valid_start));
 }
 
-std::string sanitize(std::string_view bytes) {
-    std::string out;
-    out.reserve(bytes.size());
+loia::String sanitize(loia::StrView bytes) noexcept {
+    auto out = loia::String::with_capacity(bytes.size());
     append_sanitized(out, bytes);
     return out;
 }
 
-void Sanitizer::feed(std::string_view bytes, std::string &out) {
+void Sanitizer::feed(loia::StrView bytes, loia::String &out) noexcept {
     if (bytes.empty()) {
         return;
     }
@@ -159,15 +157,15 @@ void Sanitizer::feed(std::string_view bytes, std::string &out) {
         // always enough: from a valid prefix, decode_one either completes,
         // rejects a continuation, or stays INCOMPLETE only under 4 total.
         char buf[7];
-        std::memcpy(buf, carry, carry_len);
+        loia::mem_copy(buf, carry, carry_len);
         const usize take = bytes.size() < sizeof(buf) - carry_len ? bytes.size() : sizeof(buf) - carry_len;
-        std::memcpy(buf + carry_len, bytes.data(), take);
-        const std::string_view combined(buf, carry_len + take);
+        loia::mem_copy(buf + carry_len, bytes.data(), take);
+        const loia::StrView combined(buf, carry_len + take);
 
         const auto decoded = decode_one(combined);
         if (decoded.status == DecodeStatus::INCOMPLETE) {
             // all input consumed and still a proper prefix (< 4 bytes total)
-            std::memcpy(carry, combined.data(), combined.size());
+            loia::mem_copy(carry, combined.data(), combined.size());
             carry_len = static_cast<u8>(combined.size());
             return;
         }
@@ -177,7 +175,7 @@ void Sanitizer::feed(std::string_view bytes, std::string &out) {
             out.append(k_replacement);
         }
         // the carry was a valid prefix, so decode never stops short of it
-        LIGHTER_ASSERT(decoded.size >= carry_len);
+        detail::check_assert(decoded.size >= carry_len, "utf8::Sanitizer decoded fewer bytes than carry_len");
         bytes.remove_prefix(decoded.size - carry_len);
         carry_len = 0;
     }
@@ -186,12 +184,12 @@ void Sanitizer::feed(std::string_view bytes, std::string &out) {
     append_sanitized(out, bytes.substr(0, complete));
     const usize tail = bytes.size() - complete;
     if (tail > 0) {
-        std::memcpy(carry, bytes.data() + complete, tail);
+        loia::mem_copy(carry, bytes.data() + complete, tail);
     }
     carry_len = static_cast<u8>(tail);
 }
 
-void Sanitizer::finish(std::string &out) {
+void Sanitizer::finish(loia::String &out) noexcept {
     if (carry_len > 0) {
         // a valid proper prefix that can no longer complete: one maximal
         // subpart, one U+FFFD - same as sanitize() on a truncated buffer

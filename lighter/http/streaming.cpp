@@ -1,12 +1,11 @@
-#include "streaming.h"
+module lighter.http;
 
-#include <algorithm>
-#include <utility>
-
-#include <lighter/http/inflight_request.h>
-#include <lighter/http/manager.h>
-#include <lighter/http/request.h>
-#include <lighter/http/util.h>
+import :detail;
+import lighter.internal.curl;
+import loia.core;
+import loia.mem;
+import loia.text;
+import loia.containers.seq;
 
 namespace lighter::http {
 
@@ -20,20 +19,20 @@ namespace {
 struct StreamGuard {
     InflightRequestRef state;
 
-    ~StreamGuard() {
+    inline ~StreamGuard() noexcept {
         if (!state) {
             return;
         }
-        state->detach_from_multi();
-        state->release_request();
-        state->completed = true;
+        (*state)->detach_from_multi();
+        (*state)->release_request();
+        (*state)->completed = true;
     }
 
-    void release() noexcept { state.reset(); }
+    inline void release() noexcept { state.reset(); }
 };
 
 Error transport_error(const InflightRequest &request) {
-    if (request.result.kind != ErrorKind::CURL || !curl::ok(request.result.curl_code)) {
+    if (!is_curl_ok(request.result)) {
         return request.result;
     }
     return Error::invalid_request("stream transfer ended unexpectedly");
@@ -44,25 +43,25 @@ Error transport_error(const InflightRequest &request) {
 Task<StreamingResponse, Error> execute_stream_request(http::Request request, EventLoop &loop) {
     // libcurl callbacks keep `userdata = this`, so the prepared request must stay at a stable
     // address for the rest of its lifetime.
-    auto state = make_inflight_request_state(std::move(request));
-    state->request.enable_streaming();
-    if (!state->request.prepare()) {
-        co_await fail(std::move(state->request.result));
+    auto state = make_inflight_request_state(loia::move(request));
+    (*state)->request.enable_streaming();
+    if (!(*state)->request.prepare()) {
+        co_await fail(loia::move((*state)->request.result));
     }
 
     auto manager = Manager::try_for_loop(loop);
     if (!manager) {
-        co_await fail(std::move(manager.error()));
+        co_await fail(loia::move(manager.error()));
     }
 
-    state->mgr = &manager->get();
-    state->start_transfer();
-    if (state->completed && !state->request.conduit->headers_done) {
-        co_await fail(transport_error(state->request));
+    (*state)->mgr = &(*manager);
+    (*state)->start_transfer();
+    if ((*state)->completed && !(*(*state)->request.conduit)->headers_done) {
+        co_await fail(transport_error((*state)->request));
     }
 
     StreamGuard guard{state};
-    auto &conduit = *state->request.conduit;
+    auto &conduit = **(*state)->request.conduit;
 
     // Resolves on final headers, transfer failure, or early completion.
     // Cancellation while suspended here propagates out and StreamGuard
@@ -71,65 +70,67 @@ Task<StreamingResponse, Error> execute_stream_request(http::Request request, Eve
 
     if (!conduit.headers_done) {
         // transfer ended before final headers arrived (connect/TLS failure...)
-        co_await fail(transport_error(state->request));
+        co_await fail(transport_error((*state)->request));
     }
 
     guard.release();
-    co_return StreamingResponse(std::move(state));
+    co_return StreamingResponse(loia::move(state));
 }
 
 } // namespace detail
 
-StreamingResponse::StreamingResponse(detail::InflightRequestRef state_ref) noexcept : state(std::move(state_ref)) {
-    auto &request = state->request;
+StreamingResponse::StreamingResponse(detail::InflightRequestRef state_ref) noexcept : state(loia::move(state_ref)) {
+    auto &request = (*state)->request;
     status = request.out.status;
     // final headers are complete; move them out (later trailer lines would
     // append to the now-empty vector and are deliberately ignored)
-    headers = std::move(request.out.headers);
+    headers = loia::move(request.out.headers);
 
     char *effective = nullptr;
     if (request.easy && curl::ok(curl::getinfo(request.easy.get(), CURLINFO_EFFECTIVE_URL, &effective)) && effective != nullptr) {
-        url = effective;
+        url = loia::String(effective);
     } else {
         url = request.final_url;
     }
 }
 
+StreamingResponse::StreamingResponse(StreamingResponse &&) noexcept = default;
+
 StreamingResponse &StreamingResponse::operator=(StreamingResponse &&other) noexcept {
-    if (this != &other) {
+    if (this != loia::addressof(other)) {
         abort_transfer();
         status = other.status;
-        url = std::move(other.url);
-        headers = std::move(other.headers);
-        state = std::move(other.state);
+        url = loia::move(other.url);
+        headers = loia::move(other.headers);
+        state = loia::move(other.state);
     }
     return *this;
 }
 
-StreamingResponse::~StreamingResponse() { abort_transfer(); }
+StreamingResponse::~StreamingResponse() noexcept { abort_transfer(); }
 
 void StreamingResponse::abort_transfer() noexcept {
     if (!state) {
         return; // moved-from
     }
-    state->detach_from_multi();
-    state->release_request();
-    state->completed = true;
+    (*state)->detach_from_multi();
+    (*state)->release_request();
+    (*state)->completed = true;
     state.reset();
 }
 
-std::optional<std::string_view> StreamingResponse::header_value(std::string_view name) const noexcept {
+loia::Optional<loia::StrView> StreamingResponse::header_value(loia::StrView name) const noexcept {
     for (const auto &item : headers) {
         if (detail::iequals(item.name, name)) {
-            return item.value;
+            return item.value.view();
         }
     }
-    return std::nullopt;
+    return loia::nullopt;
 }
 
 Task<StreamingResponse::Chunk, Error> StreamingResponse::read_chunk() {
-    auto &st = *state;
-    auto &conduit = *st.request.conduit;
+    auto &st = **state;
+    auto &conduit = **st.request.conduit;
 
     while (true) {
         if (conduit.buffered() > 0) {
@@ -137,7 +138,7 @@ Task<StreamingResponse::Chunk, Error> StreamingResponse::read_chunk() {
         }
 
         if (st.completed || conduit.body_done) {
-            if (st.request.result.kind != ErrorKind::CURL || !curl::ok(st.request.result.curl_code)) {
+            if (!detail::is_curl_ok(st.request.result)) {
                 co_await fail(st.request.result);
             }
             co_return Chunk{};
@@ -151,21 +152,26 @@ Task<StreamingResponse::Chunk, Error> StreamingResponse::read_chunk() {
 }
 
 void StreamingResponse::consume(usize n) {
-    auto &st = *state;
-    auto &conduit = *st.request.conduit;
+    auto &st = **state;
+    auto &conduit = **st.request.conduit;
 
-    const auto released = std::min(n, conduit.buffered());
+    const auto released = loia::min(n, conduit.buffered());
     // Compact eagerly: consumed bytes leave the buffer, so its size stays
     // bounded by high-water + one curl burst and appends never outgrow the
     // reservation (keeps unconsumed chunk views stable across appends).
-    conduit.buffer.erase(0, conduit.read_offset + released);
+    const auto drop = conduit.read_offset + released;
+    const auto remaining = conduit.buffer.size() - drop;
+    if (remaining > 0) {
+        loia::mem_move(conduit.buffer.data(), conduit.buffer.data() + drop, remaining);
+    }
+    conduit.buffer.resize(remaining);
     conduit.read_offset = 0;
 
     if (conduit.paused && conduit.buffered() <= detail::StreamConduit::k_low_water && !st.completed && !st.request_released &&
         st.request.easy) {
         conduit.paused = false;
         // may synchronously re-deliver the chunk rejected by on_write
-        curl::easy_pause(st.request.easy.get(), CURLPAUSE_CONT);
+        [[maybe_unused]] auto err = curl::easy_pause(st.request.easy.get(), curl::k_pause_cont);
         if (st.mgr) {
             // kick the multi so the unpaused transfer keeps progressing
             st.mgr->drive_timeout();

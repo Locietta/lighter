@@ -1,19 +1,48 @@
-#include "error.h"
+module;
 
-#include <lighter/async/detail/libuv_helper.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#endif
+#include <uv.h>
+
+module lighter.core;
+
+import loia.core;
 
 namespace lighter {
 
-std::string_view Error::message() const {
-    if (code == 0) {
+bool is_uv_canceled(i64 status) noexcept { return status == static_cast<i64>(UV_ECANCELED); }
+
+loia::StrView Error::name() const noexcept {
+    if (code_ == 0) {
+        return "OK";
+    }
+    if (code_ == k_operation_aborted.value()) {
+        return "OPERATION_ABORTED";
+    }
+
+    if (const char *n = ::uv_err_name(code_); n != nullptr && n[0] != '\0') {
+        return loia::StrView(n);
+    }
+
+    return "UNKNOWN";
+}
+
+loia::StrView Error::message() const noexcept {
+    if (code_ == 0) {
         return "success";
-    } else if (code == k_operation_aborted.value()) {
+    }
+    if (code_ == k_operation_aborted.value()) {
         return "operation aborted";
     }
 
-    auto msg = uv::strerror(code);
-    if (!msg.empty()) {
-        return msg;
+    if (const char *msg = ::uv_strerror(code_); msg != nullptr && msg[0] != '\0') {
+        return loia::StrView(msg);
     }
 
     return "unknown Error";

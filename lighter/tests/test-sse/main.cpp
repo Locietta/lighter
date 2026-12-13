@@ -1,12 +1,7 @@
-#include <optional>
-#include <string>
-#include <string_view>
-#include <utility>
-#include <vector>
-
-#include <lighter/http/sse.h>
-#include <lighter/types.hpp>
-#include <lighter/utils/panic.h>
+import lighter.http;
+import loia.core;
+import loia.text;
+import loia.containers.seq;
 
 namespace {
 
@@ -14,10 +9,10 @@ using namespace lighter;
 using http::sse::Event;
 using http::sse::Parser;
 
-std::vector<Event> drain(Parser &parser) {
-    std::vector<Event> events;
+loia::Vec<Event> drain(Parser &parser) {
+    loia::Vec<Event> events;
     while (auto event = parser.next()) {
-        events.push_back(*std::move(event));
+        events.push_back(loia::move(*event));
     }
     return events;
 }
@@ -25,7 +20,7 @@ std::vector<Event> drain(Parser &parser) {
 /// Feed the whole stream in one chunk, then in chunks of every size from 1 up,
 /// requiring identical output. This is the core robustness property: servers
 /// and TCP fragment streams at arbitrary byte boundaries.
-std::vector<Event> parse_any_split(std::string_view stream) {
+loia::Vec<Event> parse_any_split(loia::StrView stream) {
     Parser whole;
     whole.feed(stream);
     auto expected = drain(whole);
@@ -33,13 +28,15 @@ std::vector<Event> parse_any_split(std::string_view stream) {
     for (usize chunk = 1; chunk <= stream.size(); ++chunk) {
         Parser parser;
         for (usize off = 0; off < stream.size(); off += chunk) {
-            parser.feed(stream.substr(off, chunk));
+            const usize remaining = stream.size() - off;
+            const usize len = remaining < chunk ? remaining : chunk;
+            parser.feed(stream.substr(off, len));
         }
         auto got = drain(parser);
-        lighter::check(got.size() == expected.size(), "chunk size " + std::to_string(chunk) + ": event count mismatch");
+        lighter::check(got.size() == expected.size(), loia::format("chunk size {}: event count mismatch", chunk));
         for (usize i = 0; i < got.size(); ++i) {
             lighter::check(got[i].event == expected[i].event && got[i].data == expected[i].data && got[i].id == expected[i].id,
-                           "chunk size " + std::to_string(chunk) + ": event " + std::to_string(i) + " mismatch");
+                           loia::format("chunk size {}: event {} mismatch", chunk, i));
         }
     }
     return expected;
@@ -50,18 +47,18 @@ std::vector<Event> parse_any_split(std::string_view stream) {
 void test_openai_style_stream() {
     // data-only events, keep-alive comment, [DONE] sentinel — the wire format
     // of OpenAI-compatible endpoints (which most local gateways mimic)
-    const std::string_view stream = ": ping\n"
-                                    "\n"
-                                    "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"index\":0}]}\n"
-                                    "\n"
-                                    "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"Hel\"},\"index\":0}]}\n"
-                                    "\n"
-                                    "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"lo\"},\"index\":0}]}\n"
-                                    "\n"
-                                    "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\",\"index\":0}]}\n"
-                                    "\n"
-                                    "data: [DONE]\n"
-                                    "\n";
+    constexpr loia::StrView stream = ": ping\n"
+                                     "\n"
+                                     "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"index\":0}]}\n"
+                                     "\n"
+                                     "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"Hel\"},\"index\":0}]}\n"
+                                     "\n"
+                                     "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"lo\"},\"index\":0}]}\n"
+                                     "\n"
+                                     "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\",\"index\":0}]}\n"
+                                     "\n"
+                                     "data: [DONE]\n"
+                                     "\n";
     auto events = parse_any_split(stream);
     lighter::check(events.size() == 5, "openai stream event count mismatch");
 
@@ -77,18 +74,18 @@ void test_openai_style_stream() {
 
 void test_anthropic_style_stream() {
     // named event types with per-event JSON — the Anthropic Messages API shape
-    const std::string_view stream = "event: message_start\n"
-                                    "data: {\"type\":\"message_start\"}\n"
-                                    "\n"
-                                    "event: content_block_delta\n"
-                                    "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"Hi\"}}\n"
-                                    "\n"
-                                    "event: content_block_delta\n"
-                                    "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"!\"}}\n"
-                                    "\n"
-                                    "event: message_stop\n"
-                                    "data: {\"type\":\"message_stop\"}\n"
-                                    "\n";
+    constexpr loia::StrView stream = "event: message_start\n"
+                                     "data: {\"type\":\"message_start\"}\n"
+                                     "\n"
+                                     "event: content_block_delta\n"
+                                     "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"Hi\"}}\n"
+                                     "\n"
+                                     "event: content_block_delta\n"
+                                     "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"!\"}}\n"
+                                     "\n"
+                                     "event: message_stop\n"
+                                     "data: {\"type\":\"message_stop\"}\n"
+                                     "\n";
     auto events = parse_any_split(stream);
     lighter::check(events.size() == 4, "anthropic stream event count mismatch");
     lighter::check(events[0].event == "message_start", "event type mismatch");
@@ -100,11 +97,11 @@ void test_anthropic_style_stream() {
 
 void test_multiline_data() {
     // multi-line data joins with '\n' — used by tools that stream diffs/code blocks
-    const std::string_view stream = "data: line one\n"
-                                    "data: line two\n"
-                                    "data:\n"
-                                    "data: after blank\n"
-                                    "\n";
+    constexpr loia::StrView stream = "data: line one\n"
+                                     "data: line two\n"
+                                     "data:\n"
+                                     "data: after blank\n"
+                                     "\n";
     auto events = parse_any_split(stream);
     lighter::check(events.size() == 1, "multiline event count mismatch");
     lighter::check(events[0].data == "line one\nline two\n\nafter blank", "multiline data join mismatch");
@@ -112,44 +109,44 @@ void test_multiline_data() {
 
 void test_line_endings_and_bom() {
     // CRLF and lone CR are valid line terminators; leading BOM must be stripped
-    const std::string_view stream = "\xEF\xBB\xBF"
-                                    "data: crlf\r\n"
-                                    "\r\n"
-                                    "data: lone-cr\r"
-                                    "\r"
-                                    "data: lf\n"
-                                    "\n";
+    constexpr loia::StrView stream = "\xEF\xBB\xBF"
+                                     "data: crlf\r\n"
+                                     "\r\n"
+                                     "data: lone-cr\r"
+                                     "\r"
+                                     "data: lf\n"
+                                     "\n";
     auto events = parse_any_split(stream);
     lighter::check(events.size() == 3, "line ending event count mismatch");
     lighter::check(events[0].data == "crlf" && events[1].data == "lone-cr" && events[2].data == "lf", "line ending data mismatch");
 }
 
 void test_id_retry_and_edge_fields() {
-    using namespace std::string_view_literals;
-    // sv suffix: embedded NUL below must survive, a const char* would truncate
-    const auto stream = "retry: 3000\n"
-                        "id: 41\n"
-                        "data: first\n"
-                        "\n"
-                        "data: second\n" // id persists across events
-                        "\n"
-                        "id: bad\0id\n" // NUL in id: ignored, keeps previous
-                        "data: third\n"
-                        "\n"
-                        "retry: notanumber\n" // ignored
-                        "event: only-type-no-data\n"
-                        "\n"     // no data accumulated: nothing dispatched
-                        "data\n" // field with no colon: empty value
-                        "data: x\n"
-                        "\n"sv;
+    // Explicit length via char array: embedded NUL below must survive, a const char* would truncate.
+    static constexpr char raw_stream[] = "retry: 3000\n"
+                                         "id: 41\n"
+                                         "data: first\n"
+                                         "\n"
+                                         "data: second\n" // id persists across events
+                                         "\n"
+                                         "id: bad\0id\n" // NUL in id: ignored, keeps previous
+                                         "data: third\n"
+                                         "\n"
+                                         "retry: notanumber\n" // ignored
+                                         "event: only-type-no-data\n"
+                                         "\n"     // no data accumulated: nothing dispatched
+                                         "data\n" // field with no colon: empty value
+                                         "data: x\n"
+                                         "\n";
+    const loia::StrView stream(raw_stream, sizeof(raw_stream) - 1);
     Parser parser;
     parser.feed(stream);
     auto events = drain(parser);
 
-    lighter::check(events.size() == 4, "edge field event count mismatch, got " + std::to_string(events.size()));
+    lighter::check(events.size() == 4, loia::format("edge field event count mismatch, got {}", events.size()));
     lighter::check(events[0].id == "41" && events[1].id == "41" && events[2].id == "41", "last_event_id persistence mismatch");
     lighter::check(parser.last_event_id() == "41", "parser last_event_id mismatch");
-    lighter::check(parser.retry_ms() == std::optional<u64>(3000), "retry value mismatch");
+    lighter::check(parser.retry_ms() == loia::Optional<u64>(3000), "retry value mismatch");
     lighter::check(events[3].data == "\nx", "colon-less data field should contribute an empty line");
     lighter::check(events[3].event == "message", "event type must reset after the empty dispatch");
 }
@@ -172,11 +169,11 @@ void test_incomplete_tail_not_dispatched() {
 void test_interleaved_keepalives() {
     // long tool executions make servers emit periodic comments; they must not
     // break data accumulation within an event
-    const std::string_view stream = "data: part1\n"
-                                    ": keep-alive 1\n"
-                                    "data: part2\n"
-                                    ": keep-alive 2\n"
-                                    "\n";
+    constexpr loia::StrView stream = "data: part1\n"
+                                     ": keep-alive 1\n"
+                                     "data: part2\n"
+                                     ": keep-alive 2\n"
+                                     "\n";
     auto events = parse_any_split(stream);
     lighter::check(events.size() == 1, "keepalive event count mismatch");
     lighter::check(events[0].data == "part1\npart2", "comments must not interrupt data accumulation");
