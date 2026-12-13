@@ -36,7 +36,7 @@ Then declare the dependencies in your root `MODULE.bazel`:
 ```starlark
 bazel_dep(name = "xclang", version = "23.1.7.1", dev_dependency = True)
 bazel_dep(name = "loia", version = "0.23.0")
-bazel_dep(name = "lighter", version = "0.7.0")
+bazel_dep(name = "lighter", version = "0.7.1")
 ```
 
 To test against an unreleased local checkout, add `local_path_override(module_name = "lighter", path = "../lighter")`.
