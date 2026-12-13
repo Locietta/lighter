@@ -1,9 +1,7 @@
 #pragma once
 
-#include <array>
-#include <chrono>
+#include <concepts>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -15,17 +13,23 @@
 #include <lighter/async/runtime/task.h>
 #include <lighter/async/vocab/error.h>
 
+#if defined(LIGHTER_USE_LOIA)
+import loia.core;
+import loia.text;
+#endif
+
 namespace lighter::http::detail {
 
-/// Cookies, DNS cache and TLS sessions shared by every copy of a Client. The
-/// copies may run on different loops and threads, so the share handle locks
-/// each kind of data through `locks`; declared first, they outlive `share`.
-struct SharedResources {
-    std::array<std::mutex, CURL_LOCK_DATA_LAST> locks;
-    curl::ShareHandle share{};
-};
+struct SharedResources;
 
 std::shared_ptr<SharedResources> make_shared_resources();
+CURLSH *shared_resources_handle(const SharedResources &shared) noexcept;
+
+#if defined(LIGHTER_USE_LOIA)
+using body_storage_t = loia::String;
+#else
+using body_storage_t = std::string;
+#endif
 
 } // namespace lighter::http::detail
 
@@ -65,9 +69,27 @@ struct Request : detail::RequestSettings {
     Request &method(std::string value);
     Request &bearer_auth(std::string token);
     Request &basic_auth(std::string username, std::string password);
+#if defined(LIGHTER_USE_LOIA)
+    Request &json_text(loia::StrView body);
+
+    template <std::same_as<loia::String> S>
+    Request &json_text(S &&body) {
+        return set_json_text(std::move(body));
+    }
+
+    Request &form(std::vector<QueryParam> fields);
+
+    Request &body(loia::StrView body);
+
+    template <std::same_as<loia::String> S>
+    Request &body(S &&body) {
+        return set_body(std::move(body));
+    }
+#else
     Request &json_text(std::string body);
     Request &form(std::vector<QueryParam> fields);
     Request &body(std::string body);
+#endif
 
     /// Encode `value` as the JSON request body. Defined in <lighter/http/json.h>.
     template <typename T>
@@ -86,13 +108,17 @@ private:
     friend struct detail::InflightRequest;
     void remember_error(Error err) noexcept;
     static Task<Response, Error> failed(Error err);
+#if defined(LIGHTER_USE_LOIA)
+    Request &set_json_text(loia::String body);
+    Request &set_body(loia::String body);
+#endif
 
     std::shared_ptr<detail::SharedResources> shared;
     EventLoop *dispatch_loop = nullptr;
     std::string method_name = std::string(http::method::get);
     std::string url_string;
     std::vector<QueryParam> query_params;
-    std::string body_text;
+    detail::body_storage_t body_text;
     std::optional<Error> staged_error;
 };
 

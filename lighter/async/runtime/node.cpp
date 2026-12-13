@@ -1,6 +1,9 @@
 #include "node.h"
 
 #include <exception>
+#if LIGHTER_ENABLE_EXCEPTIONS
+#include <stdexcept>
+#endif
 #include <string>
 #include <utility>
 #include <vector>
@@ -8,6 +11,7 @@
 #include <lighter/utils/panic.h>
 #include <lighter/async/io/loop.h>
 #include <lighter/async/runtime/sync.h>
+#include <lighter/async/runtime/traits.h>
 
 namespace lighter {
 
@@ -524,5 +528,17 @@ std::coroutine_handle<> AsyncNode::on_child_complete(AsyncNode &child) {
         }
     }
 }
+
+namespace detail {
+
+[[noreturn]] void fail_empty_when_any_range() {
+#if LIGHTER_ENABLE_EXCEPTIONS
+    throw std::invalid_argument("WhenAny(range) requires a non-empty range");
+#else
+    lighter::panic("WhenAny(range) requires a non-empty range");
+#endif
+}
+
+} // namespace detail
 
 } // namespace lighter

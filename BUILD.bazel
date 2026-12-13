@@ -74,6 +74,8 @@ cc_module_library(
     deps = [
         ":async",
         "@lighter_native//:curl",
+        "@loia//:core",
+        "@loia//:text",
     ],
 )
 

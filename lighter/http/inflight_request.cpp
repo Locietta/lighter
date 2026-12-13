@@ -29,11 +29,16 @@ namespace detail {
 namespace {
 
 bool bind_easy(CURL *easy, const std::shared_ptr<SharedResources> &shared, bool enable_record_cookie) noexcept {
-    if (!easy || !shared || !shared->share) {
+    if (!easy || !shared) {
         return false;
     }
 
-    if (auto err = curl::setopt(easy, CURLOPT_SHARE, shared->share.get()); !curl::ok(err)) {
+    auto *share_handle = shared_resources_handle(*shared);
+    if (!share_handle) {
+        return false;
+    }
+
+    if (auto err = curl::setopt(easy, CURLOPT_SHARE, share_handle); !curl::ok(err)) {
         return false;
     }
 
@@ -251,8 +256,10 @@ bool InflightRequest::apply_body() noexcept {
         return fail(Error::invalid_request("request body is not supported for GET or HEAD"));
     }
 
+    // `body_text` is declared before `easy` in non-movable InflightRequest, so
+    // the buffer stays at a stable address until `easy` is cleaned up.
     return easy_setopt(*this, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body_text.size())) &&
-           easy_setopt(*this, CURLOPT_COPYPOSTFIELDS, body_text.c_str());
+           easy_setopt(*this, CURLOPT_POSTFIELDS, body_text.data());
 }
 
 bool InflightRequest::apply_headers() noexcept {

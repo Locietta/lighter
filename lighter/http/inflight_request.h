@@ -81,7 +81,7 @@ struct InflightRequest : RequestSettings {
     std::string method_name;
     std::string url_string;
     std::vector<QueryParam> query_params;
-    std::string body_text;
+    body_storage_t body_text;
     curl::EasyHandle easy;
     curl::SList header_lines;
     Response out{};

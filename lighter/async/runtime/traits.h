@@ -2,8 +2,6 @@
 
 #include <concepts>
 #include <optional>
-#include <ranges>
-#include <stdexcept>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -184,14 +182,139 @@ struct RangeTasks {
     using task_type = TaskT;
 };
 
+namespace range_detail {
+
+void begin() = delete;
+void end() = delete;
+void size() = delete;
+
+template <typename T>
+concept range_size_type = std::integral<std::remove_cvref_t<T>> && !std::same_as<std::remove_cvref_t<T>, bool>;
+
+template <typename T, usize N>
+constexpr auto begin_of(T (&array)[N]) noexcept -> T * {
+    return array;
+}
+
+template <typename T, usize N>
+constexpr auto end_of(T (&array)[N]) noexcept -> T * {
+    return array + N;
+}
+
+template <typename T, usize N>
+constexpr auto size_of(T (&)[N]) noexcept -> usize {
+    return N;
+}
+
 template <typename Range>
-using range_async_value_t = std::ranges::range_value_t<Range>;
+    requires(!std::is_array_v<Range>) && requires(Range &range) {
+        range.begin();
+        range.end();
+    }
+constexpr auto begin_of(Range &range) noexcept(noexcept(range.begin())) -> decltype(range.begin()) {
+    return range.begin();
+}
+
+template <typename Range>
+    requires(!std::is_array_v<Range>) && requires(Range &range) {
+        range.begin();
+        range.end();
+    }
+constexpr auto end_of(Range &range) noexcept(noexcept(range.end())) -> decltype(range.end()) {
+    return range.end();
+}
+
+template <typename Range>
+    requires(!std::is_array_v<Range>) && (!requires(Range &range) {
+                range.begin();
+                range.end();
+            }) && requires(Range &range) {
+        begin(range);
+        end(range);
+    }
+constexpr auto begin_of(Range &range) noexcept(noexcept(begin(range))) -> decltype(begin(range)) {
+    return begin(range);
+}
+
+template <typename Range>
+    requires(!std::is_array_v<Range>) && (!requires(Range &range) {
+                range.begin();
+                range.end();
+            }) && requires(Range &range) {
+        begin(range);
+        end(range);
+    }
+constexpr auto end_of(Range &range) noexcept(noexcept(end(range))) -> decltype(end(range)) {
+    return end(range);
+}
+
+template <typename Range>
+    requires(!std::is_array_v<Range>) && requires(Range &range) {
+        { range.size() } -> range_size_type;
+    }
+constexpr auto size_of(Range &range) noexcept(noexcept(range.size())) -> usize {
+    return static_cast<usize>(range.size());
+}
+
+template <typename Range>
+    requires(!std::is_array_v<Range>) && (!requires(Range &range) {
+                { range.size() } -> range_size_type;
+            }) && requires(Range &range) {
+        { size(range) } -> range_size_type;
+    }
+constexpr auto size_of(Range &range) noexcept(noexcept(size(range))) -> usize {
+    return static_cast<usize>(size(range));
+}
+
+template <typename Range>
+    requires(!std::is_array_v<Range>) && (!requires(Range &range) {
+                { range.size() } -> range_size_type;
+            }) && (!requires(Range &range) {
+                { size(range) } -> range_size_type;
+            }) && requires(Range &range) {
+        { end_of(range) - begin_of(range) } -> range_size_type;
+    }
+constexpr auto size_of(Range &range) noexcept(noexcept(end_of(range) - begin_of(range))) -> usize {
+    return static_cast<usize>(end_of(range) - begin_of(range));
+}
+
+} // namespace range_detail
+
+template <typename Iter, typename Sent>
+concept range_iterator_pair = !std::is_void_v<Iter> && !std::is_void_v<Sent> && requires(Iter &it, Sent &sent) {
+    { it != sent } -> std::convertible_to<bool>;
+    ++it;
+    *it;
+    requires !std::is_void_v<decltype(*it)>;
+};
+
+template <typename Range>
+concept input_range =
+    !std::is_void_v<Range> &&
+    requires(Range &range) {
+        range_detail::begin_of(range);
+        range_detail::end_of(range);
+    } &&
+    range_iterator_pair<decltype(range_detail::begin_of(std::declval<Range &>())), decltype(range_detail::end_of(std::declval<Range &>()))>;
+
+template <typename Range>
+concept sized_range = input_range<Range> && requires(Range &range) {
+    { range_detail::size_of(range) } -> std::same_as<usize>;
+};
+
+template <sized_range Range>
+constexpr usize range_size(Range &range) noexcept(noexcept(range_detail::size_of(range))) {
+    return range_detail::size_of(range);
+}
+
+template <typename Range>
+using range_async_value_t = std::remove_cvref_t<decltype(*range_detail::begin_of(std::declval<Range &>()))>;
 
 template <typename Range>
 using normalized_range_task_t = normalized_task_t<range_async_value_t<Range>>;
 
 template <typename Range>
-concept async_range = std::ranges::input_range<Range> && awaitable<range_async_value_t<Range>>;
+concept async_range = input_range<Range> && awaitable<range_async_value_t<Range>>;
 
 template <typename Return, usize I = 0, typename Tuple, typename F>
 Return tuple_visit_at_return(usize index, Tuple &tuple, F &&f) {
@@ -205,12 +328,6 @@ Return tuple_visit_at_return(usize index, Tuple &tuple, F &&f) {
     }
 }
 
-[[noreturn]] inline void fail_empty_when_any_range() {
-#if LIGHTER_ENABLE_EXCEPTIONS
-    throw std::invalid_argument("WhenAny(range) requires a non-empty range");
-#else
-    lighter::panic("WhenAny(range) requires a non-empty range");
-#endif
-}
+[[noreturn]] void fail_empty_when_any_range();
 
 } // namespace lighter::detail

@@ -1,5 +1,6 @@
 #include "client.h"
 
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -11,6 +12,20 @@
 #include <lighter/utils/panic.h>
 
 namespace lighter::http {
+
+namespace detail {
+
+/// Cookies, DNS cache and TLS sessions shared by every copy of a Client. The
+/// copies may run on different loops and threads, so the share handle locks
+/// each kind of data through `locks`; declared first, they outlive `share`.
+struct SharedResources {
+    std::array<std::mutex, CURL_LOCK_DATA_LAST> locks;
+    curl::ShareHandle share{};
+};
+
+CURLSH *shared_resources_handle(const SharedResources &shared) noexcept { return shared.share.get(); }
+
+} // namespace detail
 
 namespace {
 

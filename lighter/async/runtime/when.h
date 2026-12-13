@@ -1,7 +1,7 @@
 #pragma once
 
+#include <concepts>
 #include <optional>
-#include <ranges>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -134,8 +134,8 @@ public:
     template <detail::async_range Range>
         requires std::same_as<detail::normalized_range_task_t<Range>, Task>
     explicit WhenOp(Range range) : AggregateOp(All ? AsyncNode::NodeKind::WHEN_ALL : AsyncNode::NodeKind::WHEN_ANY) {
-        if constexpr (std::ranges::sized_range<Range>) {
-            tasks.reserve(std::ranges::size(range));
+        if constexpr (detail::sized_range<Range>) {
+            tasks.reserve(detail::range_size(range));
         }
         for (auto &&async : range) {
             tasks.emplace_back(detail::normalize_task(std::move(async)));

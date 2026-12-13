@@ -1,9 +1,11 @@
 #include <concepts>
 #include <expected>
 #include <optional>
+#include <span>
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include <lighter/async/async.h>
 #include <lighter/async/runtime/task_group.h>
@@ -56,7 +58,60 @@ static_assert(std::is_void_v<task_group_error_type_t<>>);
 static_assert(std::same_as<task_group_error_type_t<int, int>, int>);
 static_assert(std::same_as<task_group_error_type_t<int, float, int>, std::variant<int, float>>);
 
+static_assert(async_range<vector<Task<int>>>);
+static_assert(sized_range<vector<Task<int>>>);
+static_assert(async_range<std::vector<Task<int>>>);
+static_assert(sized_range<std::vector<Task<int>>>);
+static_assert(async_range<std::span<Task<int>>>);
+static_assert(sized_range<std::span<Task<int>>>);
+static_assert(async_range<Task<int> (&)[2]>);
+static_assert(sized_range<Task<int> (&)[2]>);
+static_assert(!async_range<int>);
+static_assert(!async_range<void>);
+static_assert(!async_range<Task<int>>);
+static_assert(!async_range<std::vector<int>>);
+
 } // namespace lighter::detail
+
+namespace adl_range_test {
+
+struct AdlTaskRange {
+    lighter::Task<int> *first = nullptr;
+    lighter::Task<int> *last = nullptr;
+};
+
+inline lighter::Task<int> *begin(AdlTaskRange &range) noexcept { return range.first; }
+
+inline lighter::Task<int> *end(AdlTaskRange &range) noexcept { return range.last; }
+
+struct NonSizedIter {
+    lighter::Task<int> *ptr = nullptr;
+
+    lighter::Task<int> &operator*() const noexcept { return *ptr; }
+
+    NonSizedIter &operator++() noexcept {
+        ++ptr;
+        return *this;
+    }
+
+    bool operator!=(const NonSizedIter &other) const noexcept { return ptr != other.ptr; }
+};
+
+struct NonSizedTaskRange {
+    lighter::Task<int> *first = nullptr;
+    lighter::Task<int> *last = nullptr;
+
+    NonSizedIter begin() noexcept { return {first}; }
+
+    NonSizedIter end() noexcept { return {last}; }
+};
+
+static_assert(lighter::detail::async_range<AdlTaskRange>);
+static_assert(lighter::detail::sized_range<AdlTaskRange>);
+static_assert(lighter::detail::async_range<NonSizedTaskRange>);
+static_assert(!lighter::detail::sized_range<NonSizedTaskRange>);
+
+} // namespace adl_range_test
 
 namespace {
 
@@ -140,6 +195,25 @@ Task<> range_combinators(bool &ok) {
     race.push_back(delayed(3));
     race.push_back(immediate(4));
     auto [index, value] = co_await when_any(std::move(race));
+
+    std::vector<Task<int>> std_tasks;
+    std_tasks.push_back(immediate(10));
+    std_tasks.push_back(delayed(20));
+    auto std_results = co_await when_all(std::move(std_tasks));
+    check(std_results.size() == 2 && std_results[0] == 10 && std_results[1] == 20, "when_all must support std::vector");
+
+    Task<int> span_storage[2] = {delayed(30), immediate(40)};
+    auto span_results = co_await when_all(std::span<Task<int>>(span_storage));
+    check(span_results.size() == 2 && span_results[0] == 30 && span_results[1] == 40, "when_all must support std::span");
+
+    Task<int> adl_storage[2] = {immediate(50), delayed(60)};
+    auto adl_results = co_await when_all(adl_range_test::AdlTaskRange{adl_storage, adl_storage + 2});
+    check(adl_results.size() == 2 && adl_results[0] == 50 && adl_results[1] == 60, "when_all must support ADL begin/end ranges");
+
+    Task<int> unsized_storage[2] = {delayed(70), immediate(80)};
+    auto unsized_results = co_await when_all(adl_range_test::NonSizedTaskRange{unsized_storage, unsized_storage + 2});
+    check(unsized_results.size() == 2 && unsized_results[0] == 70 && unsized_results[1] == 80, "when_all must support non-sized ranges");
+
     ok = index == 1 && value == 4;
 }
 
